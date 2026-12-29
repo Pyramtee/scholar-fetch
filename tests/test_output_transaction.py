@@ -12,6 +12,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
@@ -244,6 +246,9 @@ class OutputTransactionTests(unittest.TestCase):
         existing = self.dest / "existing"
         existing.write_bytes(b"same")
         existing_inode = existing.stat().st_ino
+        unrelated = self.dest / "unrelated"
+        unrelated.write_bytes(b"keep")
+        unrelated_inode = unrelated.stat().st_ino
         channel = FakeChannel(files)
         job = self.job(atomic=True)
         state = self.state_for(job)
@@ -260,6 +265,8 @@ class OutputTransactionTests(unittest.TestCase):
 
         self.assertEqual(existing.read_bytes(), b"same")
         self.assertEqual(existing.stat().st_ino, existing_inode)
+        self.assertEqual(unrelated.read_bytes(), b"keep")
+        self.assertEqual(unrelated.stat().st_ino, unrelated_inode)
         self.assertFalse((self.dest / "one").exists())
         self.assertFalse((self.dest / "two").exists())
         self.assertFalse((state / "publish-journal.json").exists())
@@ -395,6 +402,63 @@ class OutputTransactionTests(unittest.TestCase):
         self.assertFalse(self.manifest.exists())
         self.assertEqual((self.stage / "tiny").read_bytes(), b"original")
 
+    def test_recovery_after_manifest_replace_does_not_rewrite_commit(self):
+        channel = FakeChannel({"tiny": b"tiny"})
+        job = self.job()
+        state = self.state_for(job)
+        real_write_json = output._write_json_file
+
+        def fail_after_manifest(path, data, temporary=None):
+            real_write_json(path, data, temporary)
+            if Path(path) == state / "manifest.json":
+                raise OSError(errno.EIO, "injected post-replace crash")
+
+        with patch.object(output, "_write_json_file", side_effect=fail_after_manifest):
+            with self.assertRaises(OSError):
+                output.transfer(channel, job, self.dest)
+
+        journal = state / "publish-journal.json"
+        self.assertEqual(json.loads(journal.read_text())["state"], "manifest")
+        self.assertTrue((state / "manifest.json").exists())
+
+        with patch.object(
+            output,
+            "_write_json_file",
+            side_effect=AssertionError("committed manifest was rewritten"),
+        ):
+            self.assertTrue(output.recover_publication(state, self.dest))
+
+        self.assertFalse(journal.exists())
+        output.verify(state / "manifest.json")
+
+    def test_committed_recovery_rejects_manifest_mismatch(self):
+        channel = FakeChannel({"tiny": b"tiny"})
+        job = self.job()
+        state = self.state_for(job)
+        real_write_journal = output._write_journal
+
+        def crash_after_commit(journal, data):
+            real_write_journal(journal, data)
+            if data["state"] == "committed":
+                raise OSError(errno.EIO, "injected post-commit crash")
+
+        with patch.object(output, "_write_journal", side_effect=crash_after_commit):
+            with self.assertRaises(OSError):
+                output.transfer(channel, job, self.dest)
+
+        journal = state / "publish-journal.json"
+        manifest = state / "manifest.json"
+        changed = json.loads(manifest.read_text())
+        changed["app_version"] = "different-version"
+        manifest.write_text(json.dumps(changed))
+
+        with self.assertRaises(OutputConflict):
+            output.recover_publication(state, self.dest)
+
+        self.assertTrue(journal.exists())
+        self.assertEqual(json.loads(manifest.read_text()), changed)
+        self.assertEqual((self.dest / "tiny").read_bytes(), b"tiny")
+
     def test_atomic_is_excluded_from_task_key_and_reuses_manifest(self):
         files = {"tiny": b"tiny"}
         channel = FakeChannel(files)
@@ -509,6 +573,70 @@ class OutputTransactionTests(unittest.TestCase):
 
         self.assertFalse((self.dest / "tiny").exists())
         self.assertFalse(self.journal.exists())
+
+
+@pytest.mark.parametrize(
+    "crash_state",
+    [
+        "downloading",
+        "prepared",
+        "linking",
+        "linked",
+        "complete",
+        "manifest",
+        "committed",
+    ],
+)
+def test_recover_publication_at_each_journal_state(tmp_path: Path, crash_state: str):
+    dest = tmp_path / "dest"
+    dest.mkdir(mode=0o700)
+    unrelated = dest / "unrelated"
+    unrelated.write_bytes(b"keep")
+    unrelated_inode = unrelated.stat().st_ino
+    job: dict[str, object] = {
+        "source": "hf",
+        "repo": "org/repo",
+        "repo_type": "model",
+        "files": [],
+        "revision": "main",
+        "include": None,
+        "exclude": None,
+        "workers": 1,
+        "dry_run": False,
+        "sha256": None,
+    }
+    key = {
+        key: value
+        for key, value in job.items()
+        if key not in ("workers", "dry_run", "sha256", "atomic")
+    }
+    tag = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()[:20]
+    state = dest / ".scholar-fetch" / tag
+    journal = state / "publish-journal.json"
+    real_write_journal = output._write_journal
+
+    def crash_after_state(path, data):
+        real_write_journal(path, data)
+        if data["state"] == crash_state:
+            raise OSError(errno.EIO, f"injected {crash_state} crash")
+
+    with patch.object(output, "_write_journal", side_effect=crash_after_state):
+        with pytest.raises(OSError):
+            output.transfer(FakeChannel({"tiny": b"tiny"}), job, dest)
+
+    assert json.loads(journal.read_text())["state"] == crash_state
+    if crash_state == "downloading":
+        assert output.recover_publication(state, dest) is False
+        assert journal.exists()
+        output.transfer(FakeChannel({"tiny": b"tiny"}), job, dest)
+    else:
+        assert output.recover_publication(state, dest) is True
+
+    assert not journal.exists()
+    output.verify(state / "manifest.json")
+    assert (dest / "tiny").read_bytes() == b"tiny"
+    assert unrelated.read_bytes() == b"keep"
+    assert unrelated.stat().st_ino == unrelated_inode
 
 
 if __name__ == "__main__":

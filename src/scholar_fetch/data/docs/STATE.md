@@ -112,4 +112,5 @@ Every deletion path is checked for symlink components and validated with
 `private` (a current-user-owned `0700` directory) or `regular` (a regular file).
 Candidate directory trees are scanned first and rejected if they contain
 symlinks or special files. Dry-run performs the same safety checks without
-modifying the filesystem.
+modifying the filesystem. Immediately before an applied cleanup, journals are
+revalidated so a task that becomes active during planning is preserved.

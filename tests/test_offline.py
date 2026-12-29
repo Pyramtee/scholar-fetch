@@ -2,6 +2,7 @@
 
 import json
 import os
+import socket
 import subprocess as sp
 import sys
 import tempfile
@@ -27,6 +28,13 @@ class Checks(unittest.TestCase):
         self.dest.mkdir()
         (self.src / "tiny").write_bytes(b"ok")
         self.data = {"schema_version": 1, "files": [{"path": "tiny", "size": 2}]}
+
+    def test_network_guard_is_active(self):
+        with self.assertRaisesRegex(AssertionError, "must not access the network"):
+            socket.create_connection(("example.com", 443))
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
+            with self.assertRaisesRegex(AssertionError, "must not access the network"):
+                connection.connect(("example.com", 443))
 
     def test_provider_selection(self):
         provider = Mock()

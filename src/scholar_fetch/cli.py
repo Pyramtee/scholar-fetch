@@ -11,6 +11,7 @@ import signal
 import subprocess as sp
 import sys
 import tempfile
+from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -460,6 +461,7 @@ def run(args: argparse.Namespace) -> Any:
         "plans-zh",
         "releasing",
         "sandbox-ci",
+        "testing",
         "providers",
         "provider-plugins",
         "adapter-plugins",
@@ -485,6 +487,14 @@ def run(args: argparse.Namespace) -> Any:
             name: {"name": provider.name, "automatic": name != "manual"}
             for name, provider in list_providers().items()
         }
+    if args.cmd == "completion":
+        from .completion import generate
+
+        return {"shell": args.shell, "script": generate(args.shell)}
+    if args.cmd == "batch" and getattr(args, "validate", False):
+        from .batch import load_jobs, validate_batch
+
+        return validate_batch(load_jobs(args.job_file))
 
     config = load_config(args.site, allow_missing=args.cmd in ("quickstart", "setup"))
     if args.site:
@@ -504,10 +514,6 @@ def run(args: argparse.Namespace) -> Any:
         config["http_timeout"] = args.timeout
     validate_config(config)
 
-    if args.cmd == "completion":
-        from .completion import generate
-
-        return {"shell": args.shell, "script": generate(args.shell)}
     if args.cmd == "quickstart":
         from .quickstart import run as quickstart_run
 
@@ -630,11 +636,6 @@ def run(args: argparse.Namespace) -> Any:
                 args, "local_dir", None
             ) or adapter.default_destination(job)
 
-    if args.cmd == "batch" and getattr(args, "validate", False):
-        from .batch import load_jobs, validate_batch
-
-        return validate_batch(load_jobs(args.job_file))
-
     profile, profile_reference = _profile(config, args.profile)
     config["profile_reference"] = profile_reference
     if args.cmd == "batch":
@@ -660,7 +661,7 @@ def run(args: argparse.Namespace) -> Any:
                 profile,
                 debug=args.debug,
                 allow_login=bool(
-                    not dry_run and item["args"].get("allow_login", False)
+                    not item_job["dry_run"] and item["args"].get("allow_login", False)
                 ),
             )
 
@@ -932,8 +933,8 @@ def _print_text_result(args: argparse.Namespace, data: dict[str, Any]) -> None:
         else:
             paths = data["removed"] if not data["dry_run"] else data["would_remove"]
             print("Cache prune:", "applied" if not data["dry_run"] else "dry-run")
-            for path in paths:
-                print(" ", path)
+            for item in paths:
+                print(" ", item["path"])
             print("Files:", data["files"], "bytes:", data["bytes"])
     elif args.cmd == "jobs":
         if args.action == "list":
@@ -951,8 +952,8 @@ def _print_text_result(args: argparse.Namespace, data: dict[str, Any]) -> None:
         else:
             paths = data["removed"] if not data["dry_run"] else data["would_remove"]
             print("Job cleanup:", "applied" if not data["dry_run"] else "dry-run")
-            for path in paths:
-                print(" ", path)
+            for item in paths:
+                print(" ", item["path"])
     elif args.cmd == "batch":
         if data.get("validated"):
             print("Batch: validated (offline)")
@@ -1006,13 +1007,18 @@ def main() -> int:
         )
     )
     try:
-        data = run(args)
+        if args.json:
+            # Keep stdout machine-readable even if a provider or plugin logs.
+            with redirect_stdout(sys.stderr):
+                data = run(args)
+        else:
+            data = run(args)
         if args.json:
             # JSON output is the explicit CLI result; credential values are never returned.
             payload = json.dumps(data, ensure_ascii=False, default=str)
             print(payload)
         elif args.cmd == "completion":
-            print(data["script"])
+            print(data["script"], end="" if data["script"].endswith("\n") else "\n")
         elif isinstance(data, str):
             # String results are local documentation or tool output, not credentials.
             print(data)
@@ -1063,7 +1069,7 @@ def main() -> int:
             )
         else:
             print(f"{type(exc).__name__}  {exc}", file=sys.stderr)
-        return 1
+        return 3 if isinstance(exc, AuthenticationRequired) else 1
     except KeyboardInterrupt:
         print("下载已中止，原命令可以重试", file=sys.stderr)
         return 130

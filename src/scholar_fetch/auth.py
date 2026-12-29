@@ -79,23 +79,19 @@ def logout(config: Mapping[str, Any], backend: str | None = None) -> dict[str, A
     """Delete locally stored credentials and invoke an optional provider hook."""
 
     provider = get_provider(config.get("campus_provider", "manual"))
-    if not getattr(provider, "requires_credentials", False):
-        return {
-            "schema_version": 1,
-            "provider": provider.name,
-            "status": "not_required",
-        }
-    if backend is None:
-        credentials.delete_credentials(provider.name, config)
-    else:
-        credentials.delete_credentials(provider.name, config, backend=backend)
+    requires_credentials = getattr(provider, "requires_credentials", False)
+    if requires_credentials:
+        if backend is None:
+            credentials.delete_credentials(provider.name, config)
+        else:
+            credentials.delete_credentials(provider.name, config, backend=backend)
     hook = getattr(provider, "logout", None)
     if callable(hook):
         hook(config)
     return {
         "schema_version": 1,
         "provider": provider.name,
-        "status": "logged_out",
+        "status": "logged_out" if requires_credentials else "not_required",
     }
 
 

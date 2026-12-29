@@ -83,6 +83,7 @@ EXAMPLE_SPEC = ExampleSpec()
 - `endpoint_key`：ScholarTool profile 中保存端点的主机名键；没有端点配置时为 `None`。
 - `allowed_endpoints`：允许的端点主机名元组；空元组表示不额外限制。
 - `version`：可选的插件协议版本。
+- `info_actions`：可选的元数据子命令元组；名称必须唯一且不能是保留的 `download` 或 `plan`。
 
 `configure_parser()` 只添加源特定参数。`--include`、`--exclude`、`--max-workers`、`--max-files`、`--max-bytes`、`--timeout`、`--sha256`、`--atomic`、`--no-login` 和 `--allow-login` 由 CLI 统一添加，但 `build_job()` 应把其中属于 job 的字段写入任务字典。每个 job 必须包含 `"source": self.name`。
 

@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shlex
 import shutil
 import socket
@@ -20,7 +21,7 @@ ROOT = Path(__file__).resolve().parent
 HOME = Path.home()
 NODE = socket.gethostname().split(".")[0]
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache")) / "scholar-fetch"
-LIBS = json.loads((ROOT / "profiles" / "browser-libs.json").read_text())
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def browser_libs(config: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -146,12 +147,16 @@ def package(
     cache_dir: Path | None = None,
 ) -> Path | str:
     config = config or {}
-    cache = private(Path(cache_dir or config.get("cache_dir") or CACHE), True)
     key = item["sha256"]
+    if not isinstance(key, str) or _SHA256_RE.fullmatch(key) is None:
+        raise ValueError("包 SHA-256 必须是 64 位小写十六进制摘要")
+    cache = private(Path(cache_dir or config.get("cache_dir") or CACHE), True)
     dst = cache / key
     if not check and dst.is_file() and not dst.is_symlink() and sha256(dst) == key:
         return dst
-    with tempfile.NamedTemporaryFile(dir=cache, delete=False) as stream:
+    with tempfile.NamedTemporaryFile(
+        dir=cache, prefix=f".{key}.", suffix=".tmp", delete=False
+    ) as stream:
         temp = Path(stream.name)
         try:
             fetch(item["url"], stream, config=config, cache_dir=cache)
@@ -189,7 +194,7 @@ def prepare(
     for name, path in zip(items, paths):
         if name == "scholartool":
             target = work / "tool.bin"
-            target.write_bytes(Path(path).read_bytes())
+            shutil.copyfile(path, target)
             target.chmod(0o500)
         else:
             dpkg_deb = shutil.which("dpkg-deb", path=ENV["PATH"])

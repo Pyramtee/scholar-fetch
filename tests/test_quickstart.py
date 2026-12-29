@@ -42,7 +42,7 @@ class QuickstartTests(unittest.TestCase):
 
     @property
     def site(self) -> Path:
-        return self.base / "config" / "site.json"
+        return self.base / "xdg" / "scholar-fetch" / "site.json"
 
     def write_site(self) -> Path:
         self.site.parent.mkdir(parents=True)
@@ -96,6 +96,53 @@ class QuickstartTests(unittest.TestCase):
         )
         self.assertIsNone(result["steps"][-1]["next_command"])
         self.assertIn("--dry-run --no-login", result["next_command"])
+
+    def test_default_site_path_uses_xdg_not_config_dir(self):
+        self.write_site()
+        self.patch_checks()
+
+        result = quickstart.run(self.config, interactive=False)
+
+        self.assertEqual(result["config"], str(self.site))
+        self.assertNotEqual(self.site, self.config["config_dir"] / "site.json")
+
+    def test_environment_site_path_overrides_xdg_and_config_dir(self):
+        environment_site = self.base / "environment.json"
+        environment_site.write_text("{}\n", encoding="utf-8")
+        self.write_site()
+        self.patch_checks()
+
+        with patch.dict(os.environ, {"SCHOLAR_FETCH_SITE": str(environment_site)}):
+            result = quickstart.run(self.config, interactive=False)
+
+        self.assertEqual(result["config"], str(environment_site))
+        self.assertEqual(result["steps"][0]["status"], "ready")
+
+    def test_explicit_site_path_overrides_environment(self):
+        explicit_site = self.base / "explicit.json"
+        explicit_site.write_text("{}\n", encoding="utf-8")
+        environment_site = self.base / "environment.json"
+        environment_site.write_text("{}\n", encoding="utf-8")
+        self.patch_checks()
+        config = dict(self.config, _site_path=str(explicit_site))
+
+        with patch.dict(os.environ, {"SCHOLAR_FETCH_SITE": str(environment_site)}):
+            result = quickstart.run(config, interactive=False)
+
+        self.assertEqual(result["config"], str(explicit_site))
+        self.assertEqual(result["steps"][0]["status"], "ready")
+
+    def test_missing_environment_site_is_reported_without_xdg_fallback(self):
+        self.write_site()
+        missing = self.base / "missing-environment.json"
+        self.patch_checks()
+
+        with patch.dict(os.environ, {"SCHOLAR_FETCH_SITE": str(missing)}):
+            result = quickstart.run(self.config, interactive=False)
+
+        self.assertEqual(result["config"], str(missing))
+        self.assertEqual(result["steps"][0]["status"], "missing")
+        self.assertIn(str(missing), result["steps"][0]["next_command"])
 
     def test_missing_config_is_created_only_after_interactive_confirmation(self):
         with (
@@ -184,6 +231,73 @@ class QuickstartTests(unittest.TestCase):
         self.assertEqual(
             result["steps"][5]["next_command"], "scholar-fetch auth login --json"
         )
+
+    def test_config_initialization_failure_does_not_hide_later_results(self):
+        with (
+            patch("builtins.input", return_value="yes"),
+            patch.object(
+                quickstart.config_module,
+                "config_init",
+                side_effect=ConfigError("cannot create config"),
+            ),
+        ):
+            self.patch_checks()
+            result = quickstart.run(self.config, interactive=True)
+
+        self.assertEqual(len(result["steps"]), 6)
+        self.assertEqual(result["steps"][0]["status"], "failed")
+        self.assertIn("cannot create config", result["steps"][0]["details"]["error"])
+        self.assertTrue(all(step["status"] == "ready" for step in result["steps"][1:]))
+
+    def test_runtime_exception_does_not_hide_final_status(self):
+        self.write_site()
+        with (
+            patch.object(
+                quickstart,
+                "_doctor",
+                side_effect=lambda service, config, cache: {"status": "ready"},
+            ),
+            patch.object(quickstart, "_status", return_value={"status": "ready"}),
+            patch.object(
+                runtime,
+                "hf_runtime_status",
+                side_effect=RuntimeError("runtime probe failed"),
+            ),
+            patch.object(quickstart, "dependency_plan", return_value=[]),
+        ):
+            result = quickstart.run(self.config, interactive=False)
+
+        self.assertEqual(len(result["steps"]), 6)
+        self.assertEqual(result["steps"][4]["status"], "failed")
+        self.assertIn("runtime probe failed", result["steps"][4]["error"])
+        self.assertEqual(result["steps"][5]["status"], "ready")
+
+    def test_unexpected_dependency_failure_does_not_hide_later_results(self):
+        self.write_site()
+        with (
+            patch.object(
+                quickstart,
+                "_doctor",
+                side_effect=lambda service, config, cache: {"status": "ready"},
+            ),
+            patch.object(quickstart, "_status", return_value={"status": "ready"}),
+            patch.object(
+                runtime,
+                "hf_runtime_status",
+                return_value={"status": "ready", "prefix": str(self.base / "runtime")},
+            ),
+            patch.object(
+                quickstart,
+                "dependency_plan",
+                side_effect=RuntimeError("dependency probe failed"),
+            ),
+        ):
+            result = quickstart.run(self.config, interactive=False)
+
+        self.assertEqual(len(result["steps"]), 6)
+        self.assertEqual(result["steps"][1]["status"], "failed")
+        self.assertIn("dependency probe failed", result["steps"][1]["error"])
+        self.assertTrue(all(step["status"] == "ready" for step in result["steps"][2:]))
 
     def test_missing_runtime_is_action_required_and_suggests_ensure(self):
         self.write_site()

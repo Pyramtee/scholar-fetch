@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import heapq
 import inspect
 import json
 import os
 import stat
 from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, NoReturn
 
@@ -59,7 +61,9 @@ def _read_json(path: str | Path) -> Any:
         raise ValueError(f"无法读取 batch 文件 {candidate}: {exc}") from exc
 
 
-def _validate_jobs(jobs: Any) -> list[dict[str, Any]]:
+def _validate_jobs(jobs: Any, *, check_order: bool = True) -> list[dict[str, Any]]:
+    """Validate job fields and dependency references, optionally checking cycles."""
+
     if not isinstance(jobs, list):
         raise ValueError("batch jobs 必须是数组")
     names: set[str] = set()
@@ -96,26 +100,37 @@ def _validate_jobs(jobs: Any) -> list[dict[str, Any]]:
                 raise ValueError(
                     f"batch job {job['name']!r} 依赖不存在的 job: {dependency}"
                 )
-    _execution_order(jobs)
+    if check_order:
+        _execution_order(jobs)
     return jobs
 
 
 def _execution_order(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Return a stable topological order, rejecting dependency cycles."""
+    """Return a stable topological order without rescanning remaining jobs."""
 
-    remaining = list(jobs)
-    completed: set[str] = set()
+    positions = {job["name"]: index for index, job in enumerate(jobs)}
+    dependents: list[list[int]] = [[] for _ in jobs]
+    pending = [len(job.get("depends_on", [])) for job in jobs]
+    for index, job in enumerate(jobs):
+        for dependency in job.get("depends_on", []):
+            dependents[positions[dependency]].append(index)
+
+    ready = [index for index, count in enumerate(pending) if count == 0]
+    heapq.heapify(ready)
     ordered: list[dict[str, Any]] = []
-    while remaining:
-        for index, job in enumerate(remaining):
-            if all(dependency in completed for dependency in job.get("depends_on", [])):
-                ordered.append(job)
-                completed.add(job["name"])
-                remaining.pop(index)
-                break
-        else:
-            cyclic = ", ".join(job["name"] for job in remaining)
-            raise ValueError(f"batch 依赖存在循环: {cyclic}")
+    while ready:
+        index = heapq.heappop(ready)
+        ordered.append(jobs[index])
+        for dependent in dependents[index]:
+            pending[dependent] -= 1
+            if pending[dependent] == 0:
+                heapq.heappush(ready, dependent)
+
+    if len(ordered) != len(jobs):
+        cyclic = ", ".join(
+            job["name"] for index, job in enumerate(jobs) if pending[index] > 0
+        )
+        raise ValueError(f"batch 依赖存在循环: {cyclic}")
     return ordered
 
 
@@ -131,6 +146,13 @@ def load_jobs(path: str | Path) -> list[dict[str, Any]]:
 class _BatchArgumentParser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
         raise ValueError(message)
+
+
+@dataclass(frozen=True)
+class _ParserState:
+    parser: argparse.ArgumentParser
+    actions: tuple[argparse.Action, ...]
+    known: frozenset[str]
 
 
 def _job_parser(adapter: AdapterSpec) -> argparse.ArgumentParser:
@@ -152,46 +174,63 @@ def _job_parser(adapter: AdapterSpec) -> argparse.ArgumentParser:
     return parser
 
 
+def _parser_state(adapter: AdapterSpec) -> _ParserState:
+    parser = _job_parser(adapter)
+    actions = tuple(parser._actions)
+    return _ParserState(
+        parser=parser,
+        actions=actions,
+        known=frozenset(action.dest for action in actions),
+    )
+
+
 def _argument_text(value: Any, action: argparse.Action) -> str:
     if isinstance(value, bool) or not isinstance(value, (str, int, float)):
         raise ValueError(f"参数 {action.dest} 必须是 JSON 标量")
-    if action.type in (None, str, Path) and not isinstance(value, str):
-        raise ValueError(f"参数 {action.dest} 必须是字符串")
-    return str(value)
+    if isinstance(value, str):
+        return value
+    if action.type in (int, float):
+        return str(value)
+    raise ValueError(f"参数 {action.dest} 必须是字符串")
+
+
+def _argument_items(value: Any, action: argparse.Action) -> list[Any]:
+    if action.nargs in ("*", "+") or isinstance(action.nargs, int):
+        if not isinstance(value, list):
+            raise ValueError(f"参数 {action.dest} 必须是数组")
+        if isinstance(action.nargs, int) and len(value) != action.nargs:
+            raise ValueError(f"参数 {action.dest} 必须包含 {action.nargs} 个值")
+        return value
+    return [value]
 
 
 def _parse_adapter_args(
-    adapter: AdapterSpec, values: dict[str, Any]
+    adapter: AdapterSpec,
+    values: dict[str, Any],
+    state: _ParserState | None = None,
 ) -> argparse.Namespace:
     """Parse a JSON args object with the same choices and types as the CLI."""
 
-    parser = _job_parser(adapter)
-    actions = list(parser._actions)
-    known = {action.dest for action in actions}
-    unknown = sorted(set(values) - known, key=str)
+    if state is None:
+        state = _parser_state(adapter)
+    unknown = sorted(set(values) - state.known, key=str)
     if unknown:
         raise ValueError(f"未知参数 {unknown}")
 
     tokens: list[str] = []
-    for action in actions:
+    for action in state.actions:
         if action.option_strings:
             continue
         if action.dest not in values or values[action.dest] is None:
             if action.required and action.nargs not in ("*", "?"):
                 raise ValueError(f"缺少参数 {action.dest}")
             continue
-        value = values[action.dest]
-        if action.nargs in ("*", "+"):
-            if not isinstance(value, list):
-                raise ValueError(f"参数 {action.dest} 必须是数组")
-            items = value
-        else:
-            items = [value]
+        items = _argument_items(values[action.dest], action)
         if action.nargs == "+" and not items:
             raise ValueError(f"参数 {action.dest} 不能为空")
         tokens.extend(_argument_text(item, action) for item in items)
 
-    for action in actions:
+    for action in state.actions:
         if not action.option_strings or action.dest not in values:
             continue
         value = values[action.dest]
@@ -209,16 +248,26 @@ def _parse_adapter_args(
             elif value is not action.default:
                 raise ValueError(f"参数 {action.dest} 必须是布尔值")
             continue
-        if isinstance(action, argparse._AppendAction) or action.nargs in ("*", "+"):
+        if (
+            isinstance(action, argparse._AppendAction)
+            or action.nargs in ("*", "+")
+            or isinstance(action.nargs, int)
+        ):
             if not isinstance(value, list):
                 raise ValueError(f"参数 {action.dest} 必须是数组")
+            if isinstance(action.nargs, int) and len(value) != action.nargs:
+                raise ValueError(f"参数 {action.dest} 必须包含 {action.nargs} 个值")
             if action.nargs == "+" and not value:
                 raise ValueError(f"参数 {action.dest} 不能为空")
-            for item in value:
-                tokens.extend((option, _argument_text(item, action)))
+            if isinstance(action, argparse._AppendAction) and action.nargs is None:
+                for item in value:
+                    tokens.extend((option, _argument_text(item, action)))
+            else:
+                tokens.append(option)
+                tokens.extend(_argument_text(item, action) for item in value)
         else:
             tokens.extend((option, _argument_text(value, action)))
-    return parser.parse_args(tokens)
+    return state.parser.parse_args(tokens)
 
 
 def _destination_info(path: Path) -> os.stat_result | None:
@@ -237,6 +286,13 @@ def _destination_info(path: Path) -> os.stat_result | None:
 
 def _looks_like_drive(value: str) -> bool:
     return len(value) >= 2 and value[0].isalpha() and value[1] == ":"
+
+
+def _writable_directory(path: Path, info: os.stat_result) -> bool:
+    mode = stat.S_IMODE(info.st_mode)
+    return (
+        bool(mode & 0o222) and bool(mode & 0o111) and os.access(path, os.W_OK | os.X_OK)
+    )
 
 
 def _validate_destination(value: str) -> Path:
@@ -267,8 +323,9 @@ def _validate_destination(value: str) -> Path:
     if info is None:
         parent = normalized.parent
         while True:
-            if _destination_info(parent) is not None:
-                if not os.access(parent, os.W_OK | os.X_OK):
+            parent_info = _destination_info(parent)
+            if parent_info is not None:
+                if not _writable_directory(parent, parent_info):
                     raise ValueError(f"目标目录的父目录不可写 {parent}")
                 break
             if parent == parent.parent:
@@ -279,6 +336,8 @@ def _validate_destination(value: str) -> Path:
             raise ValueError(f"目标目录不属于当前用户 {normalized}")
         if stat.S_IMODE(info.st_mode) & 0o022:
             raise ValueError(f"目标目录不可被组或其他用户写入 {normalized}")
+        if not _writable_directory(normalized, info):
+            raise ValueError(f"目标目录不可写 {normalized}")
 
     metadata = normalized / ".scholar-fetch"
     try:
@@ -305,8 +364,9 @@ def validate_batch(jobs: list[dict[str, Any]]) -> dict[str, Any]:
     ``ConfigError`` for an unknown adapter) before a result is returned.
     """
 
-    validated = _validate_jobs(deepcopy(jobs))
+    validated = _validate_jobs(deepcopy(jobs), check_order=False)
     ordered = _execution_order(validated)
+    parser_states: dict[str, _ParserState] = {}
     items: list[dict[str, Any]] = []
     for job in ordered:
         name = job["name"]
@@ -314,8 +374,12 @@ def validate_batch(jobs: list[dict[str, Any]]) -> dict[str, Any]:
             adapter = get_adapter(job["adapter"])
         except ConfigError as exc:
             raise ConfigError(f"batch job {name!r}: {exc}") from exc
+        state = parser_states.get(adapter.name)
+        if state is None:
+            state = _parser_state(adapter)
+            parser_states[adapter.name] = state
         try:
-            namespace = _parse_adapter_args(adapter, job["args"])
+            namespace = _parse_adapter_args(adapter, job["args"], state)
             item_job = adapter.build_job(namespace)
             item_job["dry_run"] = True
             item_job["quiet"] = False
@@ -390,7 +454,7 @@ def run_batch(
 
     if not isinstance(dry_run, bool):
         raise ValueError("batch dry_run 必须是布尔值")
-    validated = _validate_jobs(deepcopy(jobs))
+    validated = _validate_jobs(deepcopy(jobs), check_order=False)
     ordered = _execution_order(validated)
     items: list[dict[str, Any]] = []
     failed = False

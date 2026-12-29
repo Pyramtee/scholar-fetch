@@ -6,6 +6,7 @@ import base64
 import hashlib
 import ipaddress
 import json
+import math
 import re
 import socket
 import ssl
@@ -27,7 +28,11 @@ def sanitized(value: str) -> str:
     value = re.sub(r"\x1b\][^\x07]*(?:\x07|\x1b\\)", "", value)
 
     def redact(match: re.Match[str]) -> str:
-        parsed = urlsplit(match.group(0))
+        url = match.group(0)
+        try:
+            parsed = urlsplit(url)
+        except ValueError:
+            return f"{url.split(':', 1)[0]}://…"
         host = parsed.hostname or ""
         if ":" in host:
             host = f"[{host}]"
@@ -41,6 +46,28 @@ def sanitized(value: str) -> str:
     return "".join(char for char in value if char.isprintable() or char == "\n")
 
 
+def _json_object(payload: str, description: str) -> dict[str, Any]:
+    try:
+        result = json.loads(payload)
+    except (ValueError, RecursionError) as exc:
+        raise RuntimeError(f"{description}不是有效 JSON") from exc
+    if not isinstance(result, dict):
+        raise RuntimeError(f"{description}必须是 JSON 对象")
+    return result
+
+
+def _progress_number(event: dict[str, Any], key: str) -> float:
+    value = event.get(key)
+    if value is None:
+        return 0.0
+    if isinstance(value, bool):
+        raise ValueError("boolean progress value")
+    number = float(value)
+    if not math.isfinite(number) or number < 0:
+        raise ValueError("invalid progress value")
+    return number
+
+
 class ProgressView:
     """Render structured progress events on a terminal."""
 
@@ -49,27 +76,36 @@ class ProgressView:
         self.active = False
 
     def update(self, event: dict[str, Any]) -> None:
-        if not self.enabled:
+        if not self.enabled or not isinstance(event, dict):
             return
-        done = float(event.get("done") or 0)
-        total = float(event.get("total") or 0)
-        speed = float(event.get("speed") or 0)
-        eta = event.get("eta")
-        parts = []
-        if total > 0:
-            parts.append(f"{100 * min(done, total) / total:5.1f}%")
-        parts.append(f"{done / 1e6:.1f}/{total / 1e6:.1f} MB")
-        if speed > 0:
-            parts.append(f"{speed / 1e6:.1f} MB/s")
-        if eta is not None:
-            parts.append(f"ETA {float(eta):.0f}s")
-        print("\r" + "  ".join(parts), end="", file=sys.stderr, flush=True)
+        try:
+            done = _progress_number(event, "done")
+            total = _progress_number(event, "total")
+            speed = _progress_number(event, "speed")
+            eta = event.get("eta")
+            eta_number = None if eta is None else _progress_number(event, "eta")
+            parts = []
+            if total > 0:
+                parts.append(f"{100 * min(done, total) / total:5.1f}%")
+            parts.append(f"{done / 1e6:.1f}/{total / 1e6:.1f} MB")
+            if speed > 0:
+                parts.append(f"{speed / 1e6:.1f} MB/s")
+            if eta_number is not None:
+                parts.append(f"ETA {eta_number:.0f}s")
+            print("\r" + "  ".join(parts), end="", file=sys.stderr, flush=True)
+        except (OSError, OverflowError, TypeError, ValueError):
+            self.enabled = False
+            return
         self.active = True
 
     def close(self) -> None:
         if self.active:
-            print(file=sys.stderr, flush=True)
-            self.active = False
+            try:
+                print(file=sys.stderr, flush=True)
+            except (OSError, ValueError):
+                pass
+            finally:
+                self.active = False
 
 
 class Channel:
@@ -121,8 +157,14 @@ class Channel:
         if self.debug:
             print(message, file=sys.stderr, flush=True)
 
+    def _max_log_bytes(self) -> int:
+        limit = self.config.get("max_log_bytes", 16 * 1024 * 1024)
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            raise ValueError("max_log_bytes 必须是正整数")
+        return limit
+
     def _read_log(self, path: Path) -> str:
-        limit = int(self.config.get("max_log_bytes", 16 * 1024 * 1024))
+        limit = self._max_log_bytes()
         size = path.stat().st_size
         with path.open("rb") as stream:
             if size > limit:
@@ -166,7 +208,10 @@ class Channel:
         finally:
             view.close()
             if child.poll() is None:
-                child.terminate()
+                try:
+                    child.terminate()
+                except ProcessLookupError:
+                    pass
                 child.wait()
             if child.stderr is not None:
                 child.stderr.close()
@@ -180,9 +225,10 @@ class Channel:
             tail = "\n".join(
                 line for line in log.splitlines() if not line.startswith("CONFIG ")
             )
+            detail = sanitized(tail)
             raise RuntimeError(
                 f"{mode} 失败 ({returncode})\n"
-                + sanitized(tail)[-(4000 if self.debug else 650) :]
+                + detail[-(4000 if self.debug else 650) :]
             )
         return log
 
@@ -278,7 +324,7 @@ class Channel:
         )
         if not line:
             raise RuntimeError("校园门户探测未返回结果")
-        return json.loads(line)
+        return _json_object(line, "校园门户探测结果")
 
     def download(self, job: dict[str, Any], stage: Path) -> dict[str, Any]:
         if not self.selected:
@@ -288,7 +334,7 @@ class Channel:
             **self.selected,
             "job": job,
             "timeout": self.config["http_timeout"],
-            "max_log_bytes": self.config.get("max_log_bytes", 16 * 1024 * 1024),
+            "max_log_bytes": self._max_log_bytes(),
             "adapter_path": str(self.adapter.module_file()),
             "adapter_mount_path": str(adapter_mount),
             "adapter_top_level": adapter_top_level,
@@ -319,18 +365,22 @@ class Channel:
         )
         if not line:
             raise RuntimeError(f"下载未返回结果，请检查 {self.service}_adapter.py")
-        return json.loads(line)
+        return _json_object(line, "下载结果")
 
 
 def validate(
     conf: dict[str, Any], profile: dict[str, Any], required_host: str = "huggingface.co"
 ) -> dict[str, Any]:
     domains = profile["domains"]
-    targets = {
-        host: conf["targets"][host] for host in domains if host in conf["targets"]
-    }
-    if required_host not in targets:
+    if required_host not in domains:
         raise ValueError(f"缺少 {required_host}，检查 ScholarTool 支持列表和映射格式")
+    configured_targets = conf["targets"]
+    missing = [host for host in domains if host not in configured_targets]
+    if missing:
+        raise ValueError(
+            f"缺少 {', '.join(missing)}，检查 ScholarTool 支持列表和映射格式"
+        )
+    targets = {host: configured_targets[host] for host in domains}
     networks = [
         ipaddress.IPv4Network(network) for network in profile["gateway_networks"]
     ]

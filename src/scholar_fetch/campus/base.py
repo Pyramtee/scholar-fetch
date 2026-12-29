@@ -29,6 +29,7 @@ class CampusProvider(ABC):
 
     name: str
     requires_credentials: bool = False
+    required_tools: tuple[str, ...] = ()
 
     @abstractmethod
     def status(self, ctx: ProviderContext) -> ProviderStatus:

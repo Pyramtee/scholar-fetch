@@ -61,9 +61,9 @@ class ReleaseVerificationTests(unittest.TestCase):
             lines.append(f"{digest}  {path.name}\n")
         (self.directory / "SHA256SUMS").write_text("".join(lines), encoding="utf-8")
 
-    def run_verifier(self) -> sp.CompletedProcess[str]:
+    def run_verifier(self, directory: Path | None = None) -> sp.CompletedProcess[str]:
         return sp.run(
-            [sys.executable, str(VERIFIER), str(self.directory)],
+            [sys.executable, str(VERIFIER), str(directory or self.directory)],
             check=False,
             capture_output=True,
             text=True,
@@ -110,12 +110,105 @@ class ReleaseVerificationTests(unittest.TestCase):
         self.assertIn("not covered by SHA256SUMS", result.stderr)
 
     def test_unsafe_checksum_path_is_rejected(self):
-        (self.directory / "SHA256SUMS").write_text(
-            f"{'0' * 64}  ../outside.whl\n", encoding="utf-8"
-        )
+        for name in ("../outside.whl", "/outside.whl", "..\\outside.whl", ".", ".."):
+            with self.subTest(name=name):
+                (self.directory / "SHA256SUMS").write_text(
+                    f"{'0' * 64}  {name}\n", encoding="utf-8"
+                )
+                result = self.run_verifier()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("unsafe filename", result.stderr)
+
+    def test_duplicate_checksum_entry_is_rejected(self):
+        checksums = self.directory / "SHA256SUMS"
+        first_line = checksums.read_text(encoding="utf-8").splitlines()[0]
+        checksums.write_text(f"{first_line}\n{first_line}\n", encoding="utf-8")
+
         result = self.run_verifier()
+
         self.assertEqual(result.returncode, 1)
-        self.assertIn("unsafe filename", result.stderr)
+        self.assertIn("duplicate SHA256SUMS entry", result.stderr)
+
+    def test_symlinked_release_directory_is_rejected(self):
+        link = self.directory.with_name(f"{self.directory.name}-link")
+        link.symlink_to(self.directory, target_is_directory=True)
+        self.addCleanup(link.unlink, missing_ok=True)
+
+        result = self.run_verifier(link)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("symlink", result.stderr)
+
+    def test_symlinked_checksummed_file_is_rejected(self):
+        outside = self.directory.with_name(f"{self.directory.name}-wheel")
+        outside.write_bytes(self.wheel.read_bytes())
+        self.addCleanup(outside.unlink, missing_ok=True)
+        self.wheel.unlink()
+        self.wheel.symlink_to(outside)
+        self.write_checksums()
+
+        result = self.run_verifier()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not a regular file", result.stderr)
+        self.assertTrue(outside.exists())
+
+    def test_wheel_with_unsafe_member_path_is_rejected(self):
+        with zipfile.ZipFile(self.wheel, "w") as archive:
+            archive.writestr("../escape", b"unsafe")
+            archive.writestr(
+                "scholar_fetch-0.2.0.dist-info/METADATA",
+                "Metadata-Version: 2.1\nName: scholar-fetch\nVersion: 0.2.0\n",
+            )
+            archive.writestr(
+                "scholar_fetch-0.2.0.dist-info/WHEEL",
+                "Wheel-Version: 1.0\nGenerator: test\n",
+            )
+        self.write_checksums()
+
+        result = self.run_verifier()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unsafe member path", result.stderr)
+
+    def test_sdist_with_link_member_is_rejected(self):
+        with tarfile.open(self.sdist, "w:gz") as archive:
+            for name, content in (
+                ("PKG-INFO", b"Metadata-Version: 2.1\nName: scholar-fetch\n"),
+                ("pyproject.toml", b"[build-system]\nrequires = []\n"),
+            ):
+                member = tarfile.TarInfo(f"scholar_fetch-0.2.0/{name}")
+                member.size = len(content)
+                archive.addfile(member, io.BytesIO(content))
+            link = tarfile.TarInfo("scholar_fetch-0.2.0/link")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "../outside"
+            archive.addfile(link)
+        self.write_checksums()
+
+        result = self.run_verifier()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("link or special file", result.stderr)
+
+    def test_sdist_expansion_limit_is_rejected(self):
+        with tarfile.open(self.sdist, "w:gz") as archive:
+            for name, content in (
+                ("PKG-INFO", b"Metadata-Version: 2.1\nName: scholar-fetch\n"),
+                ("pyproject.toml", b"[build-system]\nrequires = []\n"),
+            ):
+                member = tarfile.TarInfo(f"scholar_fetch-0.2.0/{name}")
+                member.size = len(content)
+                archive.addfile(member, io.BytesIO(content))
+            huge = tarfile.TarInfo("scholar_fetch-0.2.0/huge")
+            huge.size = 1024 * 1024 * 1024 + 1
+            archive.addfile(huge)
+        self.write_checksums()
+
+        result = self.run_verifier()
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("uncompressed size limit", result.stderr)
 
 
 if __name__ == "__main__":

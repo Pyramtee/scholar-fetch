@@ -480,13 +480,7 @@ def _install(
         raise
 
 
-def _ensure_locked(
-    config: Mapping[str, Any], lock: _Lock, explicit: Path | None
-) -> Path:
-    if explicit is not None:
-        _verify_prefix(explicit, lock, _timeout(config))
-        return explicit
-
+def _ensure_locked(config: Mapping[str, Any], lock: _Lock) -> Path:
     prefix, marker_path = _managed_paths(config, lock)
     if prefix.exists():
         marker = _read_marker(marker_path, lock) if marker_path.exists() else None
@@ -514,7 +508,7 @@ def ensure_hf_runtime(config: Mapping[str, Any]) -> Path:
         return explicit
     prefix, _ = _managed_paths(config, lock)
     with _runtime_lock(prefix):
-        return _ensure_locked(config, lock, None)
+        return _ensure_locked(config, lock)
 
 
 def hf_runtime_status(config: Mapping[str, Any]) -> dict[str, Any]:
@@ -567,7 +561,7 @@ def repair_hf_runtime(config: Mapping[str, Any]) -> Path:
     prefix, _ = _managed_paths(config, lock)
     with _runtime_lock(prefix):
         _remove_path(prefix)
-        return _ensure_locked(config, lock, None)
+        return _ensure_locked(config, lock)
 
 
 __all__ = ["ensure_hf_runtime", "hf_runtime_status", "repair_hf_runtime"]

@@ -216,8 +216,6 @@ class AdapterRegistryTests(unittest.TestCase):
             EntryPoint("demo", object()),
             EntryPoint("demo", bad_runtime),
             EntryPoint("demo", missing_methods),
-            EntryPoint("demo", ExternalSpec(name="Bad Name")),
-            EntryPoint("demo", ExternalSpec(name="status")),
             EntryPoint("demo", ExternalSpec(module="not-a-module")),
             EntryPoint("demo", ImportError("broken plugin")),
         ]
@@ -225,6 +223,56 @@ class AdapterRegistryTests(unittest.TestCase):
             with self.subTest(entry_point=entry_point.name):
                 registry.clear_cache()
                 self.entry_points.return_value = [entry_point]
+                with self.assertRaises(ConfigError):
+                    list_adapters()
+
+    def test_invalid_adapter_names_are_config_errors(self) -> None:
+        invalid_names = (
+            "",
+            "Bad",
+            "bad name",
+            "bad/name",
+            ".hidden",
+            "_hidden",
+            "1st",
+            "café",
+            "bad\n",
+        )
+        for name in invalid_names:
+            with self.subTest(name=name):
+                registry.clear_cache()
+                self.entry_points.return_value = [
+                    EntryPoint("demo", ExternalSpec(name=name))
+                ]
+                with self.assertRaises(ConfigError):
+                    list_adapters()
+
+    def test_reserved_adapter_names_are_config_errors(self) -> None:
+        for name in sorted(registry.RESERVED_NAMES - registry.BUILTIN_SPECS.keys()):
+            with self.subTest(name=name):
+                registry.clear_cache()
+                self.entry_points.return_value = [
+                    EntryPoint("demo", ExternalSpec(name=name))
+                ]
+                with self.assertRaisesRegex(ConfigError, "内置命令冲突"):
+                    list_adapters()
+
+    def test_invalid_info_actions_are_config_errors(self) -> None:
+        invalid_actions = (
+            ("download",),
+            ("plan",),
+            ("info", "info"),
+            ("Bad",),
+            ("bad action",),
+            ["info"],
+            (1,),
+        )
+        for actions in invalid_actions:
+            with self.subTest(actions=actions):
+                spec = ExternalSpec()
+                spec.info_actions = actions  # type: ignore[assignment]
+                registry.clear_cache()
+                self.entry_points.return_value = [EntryPoint("demo", spec)]
                 with self.assertRaises(ConfigError):
                     list_adapters()
 

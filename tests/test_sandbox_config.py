@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import sysconfig
 import tempfile
@@ -14,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "src" / "scholar_fetch"
 NET = PACKAGE / "sandbox" / "net.py"
 PROBE = PACKAGE / "sandbox" / "probe.py"
+BOOTSTRAP = PACKAGE / "sandbox" / "bootstrap.py"
 
 
 class SandboxConfigTests(unittest.TestCase):
@@ -92,6 +94,45 @@ class SandboxConfigTests(unittest.TestCase):
         self.assertIn('str(PROFILE), "/profile.json"', source)
         self.assertIn('"/adapter-root"', source)
         self.assertIn("SCHOLAR_FETCH_ADAPTER_MODULE", PROBE.read_text())
+
+    def test_bootstrap_runs_package_module_with_relative_imports(self):
+        package = self.work / "example_plugin"
+        package.mkdir()
+        (package / "__init__.py").write_text("", encoding="utf-8")
+        (package / "helper.py").write_text("VALUE = 42\n", encoding="utf-8")
+        (package / "adapter.py").write_text(
+            "import __main__\n"
+            "from pathlib import Path\n"
+            "from .helper import VALUE\n"
+            "if __name__ != '__main__':\n"
+            "    raise RuntimeError('adapter was not run as __main__')\n"
+            "if Path(__main__.__file__).resolve() != Path(__file__).resolve():\n"
+            "    raise RuntimeError('__main__ does not refer to the adapter')\n"
+            "print(VALUE)\n",
+            encoding="utf-8",
+        )
+        env = dict(
+            os.environ,
+            SCHOLAR_FETCH_ADAPTER_ROOT=str(self.work),
+            SCHOLAR_FETCH_ADAPTER_MODULE="example_plugin.adapter",
+        )
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", str(BOOTSTRAP)],
+            cwd=self.work,
+            env=env,
+            text=True,
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+        self.assertEqual(result.stdout.strip(), "42")
+        self.assertEqual(result.stderr, "")
+
+    def test_non_hf_runtime_receives_curl_ca_environment(self):
+        source = PROBE.read_text()
+        self.assertIn('CURL_CA_BUNDLE="/tmp/limited.crt"', source)
+        self.assertIn('SSL_CERT_FILE="/tmp/limited.crt"', source)
+        self.assertIn('REQUESTS_CA_BUNDLE="/tmp/limited.crt"', source)
 
     def test_log_tail_is_bounded_and_marked(self):
         net = self.load_net(max_log_bytes=128)

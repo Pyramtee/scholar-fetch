@@ -4,6 +4,7 @@ import fnmatch
 import hashlib
 import importlib
 import io
+import json
 import os
 import sys
 import tempfile
@@ -15,6 +16,8 @@ from unittest.mock import Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+
+from scholar_fetch.sandbox.progress import Progress
 
 
 def no_network(*args, **kwargs):
@@ -66,6 +69,7 @@ JOB = {
     "sha256": None,
     "quiet": True,
 }
+COMMON = {"repo_id": JOB["repo"], "repo_type": JOB["repo_type"]}
 
 
 def blob_id(data):
@@ -95,7 +99,10 @@ def repo_info(*items):
 
 
 class StreamResponse(io.BytesIO):
-    status_code = 200
+    def __init__(self, body=b"", *, status_code=200, headers=None):
+        super().__init__(body)
+        self.status_code = status_code
+        self.headers = headers or {}
 
     def raise_for_status(self):
         pass
@@ -152,13 +159,28 @@ class HfMetricsTests(unittest.TestCase):
         return value
 
     def stream_session(self, bodies):
+        calls = []
+
         @contextmanager
         def stream(method, url, **kwargs):
-            yield StreamResponse(bodies[url.rsplit("/", 1)[-1]])
+            calls.append((method, url, kwargs))
+            response = bodies[url.rsplit("/", 1)[-1]]
+            yield (
+                response
+                if isinstance(response, StreamResponse)
+                else StreamResponse(response)
+            )
 
         session = Mock()
         session.stream = stream
         self.get_session.return_value = session
+        return calls
+
+    def write_lfs_partial(self, item, data):
+        part = hf.lfs_partial_path(COMMON, COMMIT, item, self.dst)
+        part.parent.mkdir(parents=True, exist_ok=True)
+        part.write_bytes(data)
+        return part
 
     def test_git_metrics_count_streamed_bytes_and_elapsed_time(self):
         data = b"abcdef"
@@ -192,6 +214,214 @@ class HfMetricsTests(unittest.TestCase):
             [call(2) for _ in range(len(data) // 2)],
         )
         self.progress_class.return_value.close.assert_called_once_with()
+
+    def test_lfs_range_resume_requests_and_counts_only_the_suffix(self):
+        data = b"abcdefghij"
+        item = lfs_item("weights.bin", data)
+        part = self.write_lfs_partial(item, data[:4])
+        progress = Mock()
+        calls = self.stream_session(
+            {
+                "weights.bin": StreamResponse(
+                    data[4:],
+                    status_code=206,
+                    headers={"Content-Range": "bytes 4-9/10"},
+                )
+            }
+        )
+
+        downloaded = hf.lfs_file(COMMON, COMMIT, item, self.dst, progress)
+
+        self.assertEqual(downloaded, 6)
+        self.assertEqual((self.dst / item.rfilename).read_bytes(), data)
+        self.assertFalse(part.exists())
+        self.assertEqual(calls[0][2]["headers"]["Range"], "bytes=4-")
+        self.assertEqual(
+            progress.method_calls,
+            [call.resume(4), call.advance(2), call.advance(2), call.advance(2)],
+        )
+        progress.add_total.assert_not_called()
+
+    def test_lfs_ignored_range_restarts_and_restores_progress_total(self):
+        data = b"abcdefghij"
+        item = lfs_item("weights.bin", data)
+        part = self.write_lfs_partial(item, data[:4])
+        progress = Mock()
+        calls = self.stream_session({"weights.bin": data})
+
+        downloaded = hf.lfs_file(COMMON, COMMIT, item, self.dst, progress)
+
+        self.assertEqual(downloaded, len(data))
+        self.assertEqual((self.dst / item.rfilename).read_bytes(), data)
+        self.assertFalse(part.exists())
+        self.assertEqual(calls[0][2]["headers"]["Range"], "bytes=4-")
+        self.assertEqual(
+            progress.method_calls,
+            [call.resume(4), call.add_total(4)]
+            + [call.advance(2) for _ in range(len(data) // 2)],
+        )
+
+    def test_lfs_complete_partial_is_reused_without_network(self):
+        data = b"abcdefghij"
+        item = lfs_item("weights.bin", data)
+        part = self.write_lfs_partial(item, data)
+        progress = Mock()
+
+        downloaded = hf.lfs_file(COMMON, COMMIT, item, self.dst, progress)
+
+        self.assertEqual(downloaded, 0)
+        self.assertEqual((self.dst / item.rfilename).read_bytes(), data)
+        self.assertFalse(part.exists())
+        self.get_session.assert_not_called()
+        progress.resume.assert_called_once_with(len(data))
+        progress.advance.assert_not_called()
+        progress.add_total.assert_not_called()
+
+    def test_lfs_corrupt_complete_partial_is_discarded_before_restart(self):
+        data = b"abcdefghij"
+        item = lfs_item("weights.bin", data)
+        part = self.write_lfs_partial(item, b"x" * len(data))
+        progress = Mock()
+        calls = self.stream_session({"weights.bin": data})
+
+        downloaded = hf.lfs_file(COMMON, COMMIT, item, self.dst, progress)
+
+        self.assertEqual(downloaded, len(data))
+        self.assertEqual((self.dst / item.rfilename).read_bytes(), data)
+        self.assertFalse(part.exists())
+        self.assertNotIn("Range", calls[0][2]["headers"])
+        progress.resume.assert_not_called()
+        progress.add_total.assert_not_called()
+        self.assertEqual(
+            progress.advance.call_args_list,
+            [call(2) for _ in range(len(data) // 2)],
+        )
+
+    def test_lfs_oversize_partial_is_discarded_before_restart(self):
+        data = b"abcdefghij"
+        item = lfs_item("weights.bin", data)
+        part = self.write_lfs_partial(item, data + b"extra")
+        progress = Mock()
+        calls = self.stream_session({"weights.bin": data})
+
+        downloaded = hf.lfs_file(COMMON, COMMIT, item, self.dst, progress)
+
+        self.assertEqual(downloaded, len(data))
+        self.assertEqual((self.dst / item.rfilename).read_bytes(), data)
+        self.assertFalse(part.exists())
+        self.assertNotIn("Range", calls[0][2]["headers"])
+        progress.resume.assert_not_called()
+
+    def test_lfs_corrupt_resume_is_removed_after_checksum_failure(self):
+        data = b"abcdefghij"
+        item = lfs_item("weights.bin", data)
+        part = self.write_lfs_partial(item, b"xxxx")
+        self.stream_session(
+            {
+                "weights.bin": StreamResponse(
+                    data[4:],
+                    status_code=206,
+                    headers={"Content-Range": "bytes 4-9/10"},
+                )
+            }
+        )
+
+        with self.assertRaisesRegex(ValueError, "LFS 文件与仓库清单不符"):
+            hf.lfs_file(COMMON, COMMIT, item, self.dst, Mock())
+
+        self.assertFalse(part.exists())
+        self.assertFalse((self.dst / item.rfilename).exists())
+
+    def test_interrupted_lfs_transfer_keeps_partial_and_flushes_progress(self):
+        data = b"abcdefgh"
+        item = lfs_item("weights.bin", data)
+        now = [0.0]
+
+        class InterruptedResponse(StreamResponse):
+            def iter_bytes(self, chunk_size=2):
+                self.seek(0)
+                yield self.read(2)
+                now[0] = 0.01
+                yield self.read(2)
+                raise OSError("interrupted")
+
+        self.stream_session({"weights.bin": InterruptedResponse(data)})
+        self.api.repo_info.return_value = repo_info(item)
+        stream = io.StringIO()
+        job = {**JOB, "quiet": False, "progress_tty": True}
+        self.progress_class.side_effect = lambda job, total: Progress(
+            job, total, stream, clock=lambda: now[0]
+        )
+
+        with self.assertRaisesRegex(OSError, "interrupted"):
+            hf.fetch(job, self.dst)
+
+        part = hf.lfs_partial_path(COMMON, COMMIT, item, self.dst)
+        self.assertEqual(part.read_bytes(), data[:4])
+        self.assertFalse((self.dst / item.rfilename).exists())
+        events = [
+            json.loads(line[len("PROGRESS ") :])
+            for line in stream.getvalue().splitlines()
+        ]
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[-1]["done"], 4)
+        self.assertEqual(events[-1]["total"], len(data))
+
+    def test_concurrent_lfs_files_account_for_reused_and_partial_bytes(self):
+        resumed_data = b"abcdefgh"
+        reused_data = b"123456"
+        fresh_data = b"0123456789"
+        resumed = lfs_item("resumed.bin", resumed_data)
+        reused = lfs_item("reused.bin", reused_data)
+        fresh = lfs_item("fresh.bin", fresh_data)
+        self.write_lfs_partial(resumed, resumed_data[:4])
+        self.write_lfs_partial(reused, reused_data)
+        calls = self.stream_session(
+            {
+                "resumed.bin": StreamResponse(
+                    resumed_data[4:],
+                    status_code=206,
+                    headers={"Content-Range": "bytes 4-7/8"},
+                ),
+                "fresh.bin": fresh_data,
+            }
+        )
+        self.api.repo_info.return_value = repo_info(resumed, reused, fresh)
+        stream = io.StringIO()
+        job = {**JOB, "quiet": False, "progress_tty": True}
+        self.progress_class.side_effect = lambda job, total: Progress(
+            job, total, stream, clock=lambda: 0.0
+        )
+
+        result = hf.fetch(job, self.dst)
+
+        needed = len(resumed_data) - 4 + len(fresh_data)
+        self.assertEqual(result["download_bytes"], needed)
+        self.progress_class.assert_called_once_with(
+            job, len(resumed_data) + len(reused_data) + len(fresh_data)
+        )
+        self.assertEqual(
+            {url.rsplit("/", 1)[-1] for _, url, _ in calls},
+            {"resumed.bin", "fresh.bin"},
+        )
+        for item, data in (
+            (resumed, resumed_data),
+            (reused, reused_data),
+            (fresh, fresh_data),
+        ):
+            self.assertEqual((self.dst / item.rfilename).read_bytes(), data)
+        events = [
+            json.loads(line[len("PROGRESS ") :])
+            for line in stream.getvalue().splitlines()
+        ]
+        self.assertEqual(events[-1]["done"], needed)
+        self.assertEqual(events[-1]["total"], needed)
+        self.assertEqual(events[-1]["eta"], 0.0)
+        self.assertTrue(all(event["done"] <= event["total"] for event in events))
+        self.assertEqual(
+            [event["done"] for event in events],
+            sorted(event["done"] for event in events),
+        )
 
     def test_mixed_git_and_lfs_metrics_are_aggregated(self):
         git_data = b"abc"

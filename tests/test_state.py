@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -97,7 +98,7 @@ class StateTests(unittest.TestCase):
     def test_cache_info_counts_packages_runtimes_and_output_metadata(self):
         artifact = self.cache / ("a" * 64)
         artifact.write_bytes(b"art")
-        temporary = self.cache / "tmpabcdefgh"
+        temporary = self.cache / ("." + "a" * 64 + ".abcdefgh.tmp")
         temporary.write_bytes(b"temp")
         current_hash = runtime._load_lock().sha256
         current = self.make_runtime(current_hash, b"current")
@@ -137,7 +138,7 @@ class StateTests(unittest.TestCase):
         self.assertTrue(old.exists())
 
     def test_cache_prune_dry_run_and_apply_preserve_current_and_published(self):
-        temporary = self.cache / "tmpabcdefgh"
+        temporary = self.cache / ("." + "a" * 64 + ".abcdefgh.tmp")
         temporary.write_bytes(b"temp")
         artifact = self.cache / ("a" * 64)
         artifact.write_bytes(b"artifact")
@@ -217,10 +218,79 @@ class StateTests(unittest.TestCase):
         self.assertTrue(manifest.exists())
         self.assertEqual((output / "data.bin").read_bytes(), b"ok")
 
+    def test_cache_prune_preserves_partial_with_active_journal(self):
+        output = self.make_output()
+        task = self.make_task(output, "active")
+        data = self.manifest_data(output)
+        self.write_manifest(task, data)
+        partial = task / "partial"
+        partial.mkdir(mode=0o700)
+        (partial / "piece").write_bytes(b"piece")
+        journal = self.write_journal(task, output, data, journal_state="linking")
+        old = 1_600_000_000
+        os.utime(partial, (old, old))
+        self.config["output_dirs"] = [output]
+
+        planned = state.cache_prune(self.config, older_than_days=1)
+        self.assertEqual(planned["candidates"], [])
+        state.cache_prune(self.config, dry_run=False, older_than_days=1)
+
+        self.assertTrue(partial.exists())
+        self.assertTrue(journal.exists())
+        self.assertTrue((task / "manifest.json").exists())
+
+    def test_cache_prune_revalidates_journal_before_removing_partial(self):
+        output = self.make_output()
+        task = self.make_task(output, "racing")
+        partial = task / "partial"
+        partial.mkdir(mode=0o700)
+        (partial / "piece").write_bytes(b"piece")
+        old = 1_600_000_000
+        os.utime(partial, (old, old))
+        self.config["output_dirs"] = [output]
+        original = state._directory_candidate
+
+        def add_journal(*args, **kwargs):
+            self.write_journal(task, output, self.manifest_data(output))
+            return original(*args, **kwargs)
+
+        with mock.patch.object(state, "_directory_candidate", side_effect=add_journal):
+            with self.assertRaises(ValueError):
+                state.cache_prune(self.config, dry_run=False, older_than_days=1)
+
+        self.assertTrue(partial.exists())
+        self.assertTrue((task / "publish-journal.json").exists())
+
+    def test_cache_prune_rejects_special_temporary(self):
+        temporary = self.cache / ("." + "a" * 64 + ".abcdefgh.tmp")
+        os.mkfifo(temporary)
+
+        with self.assertRaises(ValueError):
+            state.cache_prune(self.config, dry_run=False)
+
+        self.assertTrue(temporary.exists())
+
+    def test_cache_prune_rejects_special_file_inside_partial(self):
+        output = self.make_output()
+        task = self.make_task(output)
+        partial = task / "partial"
+        partial.mkdir(mode=0o700)
+        special = partial / "fifo"
+        os.mkfifo(special)
+        old = 1_600_000_000
+        os.utime(partial, (old, old))
+        self.config["output_dirs"] = [output]
+
+        with self.assertRaises(ValueError):
+            state.cache_prune(self.config, dry_run=False, older_than_days=1)
+
+        self.assertTrue(special.exists())
+        self.assertTrue(partial.exists())
+
     def test_cache_prune_rejects_symlink_temporary(self):
         outside = self.base / "outside"
         outside.write_bytes(b"keep")
-        (self.cache / "tmpabcdefgh").symlink_to(outside)
+        (self.cache / ("." + "a" * 64 + ".abcdefgh.tmp")).symlink_to(outside)
 
         with self.assertRaises(ValueError):
             state.cache_prune(self.config, dry_run=False)
@@ -331,6 +401,71 @@ class StateTests(unittest.TestCase):
         self.assertTrue(manifest.exists())
         self.assertTrue((output / "data.bin").exists())
 
+    def test_jobs_clean_dry_run_does_not_write(self):
+        output = self.make_output()
+        task = self.make_task(output)
+        data = self.manifest_data(output)
+        manifest = self.write_manifest(task, data)
+        partial = task / "partial"
+        partial.mkdir(mode=0o700)
+        journal = self.write_journal(task, output, data)
+        before = {
+            path: (path.read_bytes(), path.stat().st_mtime_ns)
+            for path in (manifest, journal, output / "data.bin")
+        }
+
+        with (
+            mock.patch.object(state.shutil, "rmtree") as rmtree,
+            mock.patch.object(Path, "unlink", autospec=True) as unlink,
+        ):
+            result = state.jobs_clean(output)
+
+        self.assertTrue(result["dry_run"])
+        self.assertEqual(result["removed"], [])
+        rmtree.assert_not_called()
+        unlink.assert_not_called()
+        self.assertEqual(
+            before,
+            {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in before},
+        )
+        self.assertTrue(partial.exists())
+
+    def test_jobs_clean_revalidates_journal_before_removing_partial(self):
+        output = self.make_output()
+        task = self.make_task(output)
+        data = self.manifest_data(output)
+        self.write_manifest(task, data)
+        partial = task / "partial"
+        partial.mkdir(mode=0o700)
+        original = state._directory_candidate
+
+        def add_active_journal(*args, **kwargs):
+            self.write_journal(task, output, data, journal_state="linking")
+            return original(*args, **kwargs)
+
+        with mock.patch.object(
+            state, "_directory_candidate", side_effect=add_active_journal
+        ):
+            with self.assertRaises(ValueError):
+                state.jobs_clean(output, dry_run=False)
+
+        self.assertTrue(partial.exists())
+        self.assertTrue((task / "publish-journal.json").exists())
+        self.assertTrue((task / "manifest.json").exists())
+
+    def test_jobs_clean_rejects_special_journal(self):
+        output = self.make_output()
+        task = self.make_task(output)
+        data = self.manifest_data(output)
+        self.write_manifest(task, data)
+        journal = task / "publish-journal.json"
+        os.mkfifo(journal)
+
+        with self.assertRaises(ValueError):
+            state.jobs_clean(output, dry_run=False)
+
+        self.assertTrue(journal.exists())
+
     def test_jobs_clean_preserves_nonempty_partial_and_active_journal(self):
         output = self.make_output()
         nonempty = self.make_task(output, "nonempty")
@@ -371,7 +506,9 @@ class StateTests(unittest.TestCase):
         output = self.make_output()
         task = self.make_task(output)
         data = self.manifest_data(output)
-        self.write_manifest(task, data)
+        manifest = self.write_manifest(task, data)
+        partial = task / "partial"
+        partial.mkdir(mode=0o700)
         journal = self.write_journal(task, output, data)
         payload = json.loads(journal.read_text(encoding="utf-8"))
         payload["manifest_data"]["app_version"] = "different"
@@ -381,6 +518,9 @@ class StateTests(unittest.TestCase):
             state.jobs_clean(output, dry_run=False)
 
         self.assertTrue(journal.exists())
+        self.assertTrue(manifest.exists())
+        self.assertTrue(partial.exists())
+        self.assertEqual((output / "data.bin").read_bytes(), b"ok")
 
     def test_jobs_clean_rejects_symlink_journal(self):
         output = self.make_output()

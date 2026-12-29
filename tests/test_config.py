@@ -91,6 +91,50 @@ class ConfigTests(unittest.TestCase):
 
         self.assertEqual(config["package_host"], "environment-host")
 
+    def test_resolve_config_path_uses_explicit_then_environment_then_xdg(self):
+        explicit = self.base / "explicit.json"
+        environment = self.base / "environment.json"
+
+        with patch.dict(os.environ, {"SCHOLAR_FETCH_SITE": str(environment)}):
+            self.assertEqual(config_module.resolve_config_path(explicit), explicit)
+            self.assertEqual(config_module.resolve_config_path(), environment)
+
+        with patch.dict(os.environ, {"SCHOLAR_FETCH_SITE": "   "}):
+            self.assertEqual(
+                config_module.resolve_config_path(),
+                self.config_home / "scholar-fetch/site.json",
+            )
+
+    def test_missing_environment_file_does_not_fall_back_to_xdg(self):
+        self.write_json(
+            self.config_home / "scholar-fetch/site.json",
+            {"package_host": "xdg-host"},
+        )
+        missing = self.base / "missing-environment.json"
+
+        with patch.dict(os.environ, {"SCHOLAR_FETCH_SITE": str(missing)}):
+            with self.assertRaises(ConfigError):
+                config_module.load_config()
+            config = config_module.load_config(allow_missing=True)
+
+        self.assertIsNone(config["package_host"])
+        self.assertEqual(config["config_dir"], self.config_home / "scholar-fetch")
+
+    def test_missing_explicit_file_requires_allow_missing(self):
+        missing = self.base / "missing-explicit.json"
+
+        with self.assertRaises(ConfigError):
+            config_module.load_config(missing)
+
+        config = config_module.load_config(missing, allow_missing=True)
+        self.assertIsNone(config["package_host"])
+
+    def test_allow_missing_must_be_boolean(self):
+        for value in (None, 0, 1, "false"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ConfigError, "allow_missing"):
+                    config_module.load_config(allow_missing=value)
+
     def test_xdg_site_is_loaded_when_present(self):
         self.write_json(
             self.config_home / "scholar-fetch/site.json",
