@@ -60,17 +60,20 @@ class ProgressTests(unittest.TestCase):
         stream = TtyBuffer()
         progress = Progress({"verbose": False}, 10, stream, clock=lambda: now[0])
         progress.advance(2)
+        now[0] = 0.01
+        progress.advance(2)  # Throttled, but still included in later events.
         now[0] = 2.0
         progress.advance(2)
+        now[0] = 2.01
+        progress.advance(1)  # Throttled; close() must flush this update.
         now[0] = 4.0
-        progress.advance(6)
         progress.close()
         self.assertEqual(
             progress_events(stream),
             [
                 {"done": 2, "total": 10, "speed": 0.0, "eta": None},
-                {"done": 4, "total": 10, "speed": 2.0, "eta": 3.0},
-                {"done": 10, "total": 10, "speed": 2.5, "eta": 0.0},
+                {"done": 6, "total": 10, "speed": 3.0, "eta": 1.3},
+                {"done": 7, "total": 10, "speed": 1.75, "eta": 1.7},
             ],
         )
 
@@ -85,7 +88,8 @@ class ProgressTests(unittest.TestCase):
 
     def test_thread_updates_are_serialized(self):
         stream = TtyBuffer()
-        progress = Progress({}, 200, stream, clock=lambda: 1.0)
+        ticks = iter(range(1000))
+        progress = Progress({}, 200, stream, clock=lambda: next(ticks) * 0.1)
         with ThreadPoolExecutor(max_workers=8) as pool:
             list(pool.map(lambda _: progress.advance(1), range(200)))
         events = progress_events(stream)
@@ -93,18 +97,22 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(events[-1]["total"], 200)
         self.assertEqual(events[-1]["eta"], 0.0)
 
-    def test_total_can_grow_when_range_is_ignored(self):
+    def test_resume_and_total_growth_are_reported_immediately(self):
         now = [0.0]
         stream = TtyBuffer()
         progress = Progress({}, 5, stream, clock=lambda: now[0])
+        progress.advance(1)
+        progress.resume(2)
         progress.add_total(4)
         now[0] = 1.0
-        progress.advance(9)
+        progress.advance(6)
         self.assertEqual(
             progress_events(stream),
             [
-                {"done": 0, "total": 9, "speed": 0.0, "eta": None},
-                {"done": 9, "total": 9, "speed": 9.0, "eta": 0.0},
+                {"done": 1, "total": 5, "speed": 0.0, "eta": None},
+                {"done": 1, "total": 3, "speed": 0.0, "eta": None},
+                {"done": 1, "total": 7, "speed": 0.0, "eta": None},
+                {"done": 7, "total": 7, "speed": 7.0, "eta": 0.0},
             ],
         )
 

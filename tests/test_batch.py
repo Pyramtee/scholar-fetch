@@ -13,7 +13,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from scholar_fetch.batch import load_jobs, run_batch
+from scholar_fetch.batch import load_jobs, run_batch, validate_batch
 
 
 def job(name: str, depends_on=None):
@@ -34,6 +34,10 @@ def test_load_jobs_wrapper_and_optional_dependencies(tmp_path: Path):
     path.write_text(json.dumps({"jobs": jobs}), encoding="utf-8")
 
     assert load_jobs(path) == jobs
+    validated = validate_batch(jobs)
+    assert validated["validated"] is True
+    assert validated["status"] == "success"
+    assert [item["name"] for item in validated["jobs"]] == ["first", "second", "third"]
 
 
 @pytest.mark.parametrize(
@@ -179,3 +183,59 @@ def test_run_batch_does_not_mutate_input_and_rejects_cycles():
     cyclic = [job("first", ["second"]), job("second", ["first"])]
     with pytest.raises(ValueError, match="循环"):
         run_batch(cyclic, Mock())
+
+
+def test_batch_validate_cli_is_offline_and_reports_results(
+    tmp_path: Path, monkeypatch, capsys
+):
+    from scholar_fetch import cli
+
+    site = tmp_path / "site.json"
+    site.write_text("{}", encoding="utf-8")
+    path = tmp_path / "jobs.json"
+    destination = tmp_path / "output"
+    jobs = [job("first")]
+    jobs[0]["dest"] = str(destination)
+    path.write_text(json.dumps({"jobs": jobs}), encoding="utf-8")
+
+    channel = Mock(side_effect=AssertionError("validation created a channel"))
+    profile = Mock(side_effect=AssertionError("validation loaded a profile"))
+    authorize = Mock(side_effect=AssertionError("validation attempted login"))
+    monkeypatch.setattr(cli, "Channel", channel)
+    monkeypatch.setattr(cli, "_profile", profile)
+    monkeypatch.setattr(cli.auth, "authorize", authorize)
+    monkeypatch.setattr(cli.os, "umask", Mock())
+    monkeypatch.setattr(cli.resource, "setrlimit", Mock())
+    monkeypatch.setattr(cli.signal, "signal", Mock())
+    arguments = [
+        "scholar-fetch",
+        "--site",
+        str(site),
+        "batch",
+        str(path),
+        "--validate",
+    ]
+
+    monkeypatch.setattr(sys, "argv", [*arguments, "--json"])
+    assert cli.main() == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["validated"] is True
+    assert data["status"] == "success"
+    assert data["jobs"][0]["status"] == "validated"
+    assert data["jobs"][0]["dest"] == str(destination)
+    assert not destination.exists()
+
+    monkeypatch.setattr(sys, "argv", arguments)
+    assert cli.main() == 0
+    assert "Batch: validated (offline)" in capsys.readouterr().out
+
+    jobs[0]["args"]["workers"] = 0
+    path.write_text(json.dumps({"jobs": jobs}), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [*arguments, "--json"])
+    assert cli.main() == 1
+    error = json.loads(capsys.readouterr().out)
+    assert error["code"] == "runtime_error"
+    assert not destination.exists()
+    channel.assert_not_called()
+    profile.assert_not_called()
+    authorize.assert_not_called()

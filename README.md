@@ -198,7 +198,8 @@ scholar-fetch hf plan ylecun/mnist --repo-type dataset \
   --output ./mnist-plan.json
 scholar-fetch apply ./mnist-plan.json
 
-# Validate or run a dependency-aware batch file
+# Validate offline, preview, or run a dependency-aware batch file
+scholar-fetch batch ./jobs.json --validate --json
 scholar-fetch batch ./jobs.json --dry-run --json
 scholar-fetch batch ./jobs.json --apply --json
 
@@ -233,7 +234,7 @@ ruff check src tests
 mypy src/scholar_fetch
 ```
 
-Offline unit tests must not access the network. Sandbox integration tests require explicit opt-in and must never use real campus credentials in CI. See [Contributing](CONTRIBUTING.md).
+Offline unit tests must not access the network. Sandbox integration tests require explicit opt-in and must never use real campus credentials in CI. See [Contributing](CONTRIBUTING.md) and [Sandbox integration CI](docs/SANDBOX_CI.md) for runner requirements and the manual real-transfer checklist.
 
 ## Provider and adapter plugins
 
@@ -258,6 +259,7 @@ Plugins run with the privileges of the `scholar-fetch` process, so install only 
 - [Download plans and batches](docs/PLANS.md)
 - [Cache and job state](docs/STATE.md)
 - [Releasing and artifact verification](docs/RELEASING.md)
+- [Sandbox integration CI](docs/SANDBOX_CI.md)
 - [HF runtime](docs/RUNTIME.md)
 - [Credential management](docs/CREDENTIALS.md)
 - [Adding a campus provider](docs/PROVIDERS.md)

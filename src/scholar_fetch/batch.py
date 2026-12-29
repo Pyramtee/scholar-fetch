@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import argparse
 import inspect
 import json
+import os
 import stat
 from copy import deepcopy
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NoReturn
+
+from .adapters import AdapterSpec, get_adapter
+from .errors import ConfigError
 
 SCHEMA_VERSION = 1
 _JOB_KEYS = {"name", "adapter", "args", "dest", "depends_on"}
@@ -121,6 +126,224 @@ def load_jobs(path: str | Path) -> list[dict[str, Any]]:
     if not isinstance(data, dict) or set(data) != {"jobs"}:
         raise ValueError("batch 文件顶层必须且只能包含 jobs 字段")
     return deepcopy(_validate_jobs(data["jobs"]))
+
+
+class _BatchArgumentParser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        raise ValueError(message)
+
+
+def _job_parser(adapter: AdapterSpec) -> argparse.ArgumentParser:
+    """Build the download argument parser used to validate batch job args."""
+
+    parser = _BatchArgumentParser(add_help=False)
+    parser.add_argument("--include", action="append")
+    parser.add_argument("--exclude", action="append")
+    parser.add_argument("--max-workers", dest="workers", type=int, default=4)
+    parser.add_argument("--max-files", type=int)
+    parser.add_argument("--max-bytes", type=int)
+    parser.add_argument("--timeout", type=int)
+    parser.add_argument("--sha256", type=str.lower)
+    parser.add_argument("--atomic", action="store_true")
+    login = parser.add_mutually_exclusive_group()
+    login.add_argument("--no-login", dest="no_login", action="store_true")
+    login.add_argument("--allow-login", dest="allow_login", action="store_true")
+    adapter.configure_parser(parser)
+    return parser
+
+
+def _argument_text(value: Any, action: argparse.Action) -> str:
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise ValueError(f"参数 {action.dest} 必须是 JSON 标量")
+    if action.type in (None, str, Path) and not isinstance(value, str):
+        raise ValueError(f"参数 {action.dest} 必须是字符串")
+    return str(value)
+
+
+def _parse_adapter_args(
+    adapter: AdapterSpec, values: dict[str, Any]
+) -> argparse.Namespace:
+    """Parse a JSON args object with the same choices and types as the CLI."""
+
+    parser = _job_parser(adapter)
+    actions = list(parser._actions)
+    known = {action.dest for action in actions}
+    unknown = sorted(set(values) - known, key=str)
+    if unknown:
+        raise ValueError(f"未知参数 {unknown}")
+
+    tokens: list[str] = []
+    for action in actions:
+        if action.option_strings:
+            continue
+        if action.dest not in values or values[action.dest] is None:
+            if action.required and action.nargs not in ("*", "?"):
+                raise ValueError(f"缺少参数 {action.dest}")
+            continue
+        value = values[action.dest]
+        if action.nargs in ("*", "+"):
+            if not isinstance(value, list):
+                raise ValueError(f"参数 {action.dest} 必须是数组")
+            items = value
+        else:
+            items = [value]
+        if action.nargs == "+" and not items:
+            raise ValueError(f"参数 {action.dest} 不能为空")
+        tokens.extend(_argument_text(item, action) for item in items)
+
+    for action in actions:
+        if not action.option_strings or action.dest not in values:
+            continue
+        value = values[action.dest]
+        if value is None:
+            continue
+        option = next(
+            (item for item in action.option_strings if item.startswith("--")),
+            action.option_strings[0],
+        )
+        if action.nargs == 0:
+            if not isinstance(value, bool):
+                raise ValueError(f"参数 {action.dest} 必须是布尔值")
+            if value is action.const:
+                tokens.append(option)
+            elif value is not action.default:
+                raise ValueError(f"参数 {action.dest} 必须是布尔值")
+            continue
+        if isinstance(action, argparse._AppendAction) or action.nargs in ("*", "+"):
+            if not isinstance(value, list):
+                raise ValueError(f"参数 {action.dest} 必须是数组")
+            if action.nargs == "+" and not value:
+                raise ValueError(f"参数 {action.dest} 不能为空")
+            for item in value:
+                tokens.extend((option, _argument_text(item, action)))
+        else:
+            tokens.extend((option, _argument_text(value, action)))
+    return parser.parse_args(tokens)
+
+
+def _destination_info(path: Path) -> os.stat_result | None:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise ValueError(f"无法检查目标路径 {path}: {exc}") from exc
+    if stat.S_ISLNK(info.st_mode):
+        raise ValueError(f"目标目录不能包含符号链接 {path}")
+    if not stat.S_ISDIR(info.st_mode):
+        raise ValueError(f"目标路径不是目录 {path}")
+    return info
+
+
+def _looks_like_drive(value: str) -> bool:
+    return len(value) >= 2 and value[0].isalpha() and value[1] == ":"
+
+
+def _validate_destination(value: str) -> Path:
+    """Validate a destination without creating it or its metadata directories."""
+
+    if "\\" in value or "\x00" in value:
+        raise ValueError("目标目录含不支持的字符")
+    if _looks_like_drive(value):
+        raise ValueError("目标目录不能是驱动器路径")
+    if any(part == ".." for part in Path(value).parts):
+        raise ValueError("目标目录不能包含 ..")
+    try:
+        raw = Path(value).expanduser().absolute()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError(f"目标目录路径无效: {exc}") from exc
+    normalized = Path(os.path.abspath(os.fspath(raw)))
+    if normalized == Path(normalized.anchor):
+        raise ValueError("目标目录不能是文件系统根目录")
+
+    # Match the execution preflight's unnormalized and normalized checks, but
+    # only inspect existing components so validation remains read-only.
+    for candidate in reversed((raw, *raw.parents)):
+        _destination_info(candidate)
+    for candidate in reversed((normalized, *normalized.parents)):
+        _destination_info(candidate)
+
+    info = _destination_info(normalized)
+    if info is None:
+        parent = normalized.parent
+        while True:
+            if _destination_info(parent) is not None:
+                if not os.access(parent, os.W_OK | os.X_OK):
+                    raise ValueError(f"目标目录的父目录不可写 {parent}")
+                break
+            if parent == parent.parent:
+                raise ValueError(f"无法确定目标目录的父目录 {normalized}")
+            parent = parent.parent
+    else:
+        if info.st_uid != os.getuid():
+            raise ValueError(f"目标目录不属于当前用户 {normalized}")
+        if stat.S_IMODE(info.st_mode) & 0o022:
+            raise ValueError(f"目标目录不可被组或其他用户写入 {normalized}")
+
+    metadata = normalized / ".scholar-fetch"
+    try:
+        metadata_info = metadata.lstat()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        raise ValueError(f"无法检查目标元数据目录 {metadata}: {exc}") from exc
+    else:
+        if (
+            not stat.S_ISDIR(metadata_info.st_mode)
+            or metadata_info.st_uid != os.getuid()
+            or stat.S_IMODE(metadata_info.st_mode) != 0o700
+        ):
+            raise ValueError(f"目标元数据目录必须是本人所有的 0700 目录 {metadata}")
+    return normalized
+
+
+def validate_batch(jobs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Validate batch dependencies, adapter arguments, and destinations offline.
+
+    No channel is created, no credentials are read, and no destination or
+    metadata directory is written.  Invalid jobs raise ``ValueError`` (or
+    ``ConfigError`` for an unknown adapter) before a result is returned.
+    """
+
+    validated = _validate_jobs(deepcopy(jobs))
+    ordered = _execution_order(validated)
+    items: list[dict[str, Any]] = []
+    for job in ordered:
+        name = job["name"]
+        try:
+            adapter = get_adapter(job["adapter"])
+        except ConfigError as exc:
+            raise ConfigError(f"batch job {name!r}: {exc}") from exc
+        try:
+            namespace = _parse_adapter_args(adapter, job["args"])
+            item_job = adapter.build_job(namespace)
+            item_job["dry_run"] = True
+            item_job["quiet"] = False
+            item_job["verbose"] = False
+            item_job["progress_tty"] = False
+            item_job["atomic"] = bool(getattr(namespace, "atomic", False))
+            adapter.validate_job(item_job)
+        except Exception as exc:
+            raise ValueError(f"batch job {name!r} 的 adapter 参数无效: {exc}") from exc
+        try:
+            destination = _validate_destination(job["dest"])
+        except Exception as exc:
+            raise ValueError(f"batch job {name!r} 的目标目录无效: {exc}") from exc
+        items.append(
+            {
+                "name": name,
+                "adapter": adapter.name,
+                "dest": str(destination),
+                "depends_on": list(job.get("depends_on", [])),
+                "status": "validated",
+            }
+        )
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "validated": True,
+        "status": "success",
+        "jobs": items,
+    }
 
 
 def _call_runner(runner: Callable[..., Any], job: dict[str, Any], dry_run: bool) -> Any:

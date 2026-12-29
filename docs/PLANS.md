@@ -87,7 +87,10 @@ also accepted. Plan application does not perform another preview request.
 
 Downloads and plan application do not invoke a campus login provider by
 default. Authenticate first, or explicitly add `--allow-login` to `apply` (or to
-an individual batch job's `args`).
+an individual batch job's `args`). The persisted `credential_store` setting
+accepts `auto`, `keyring`, `secret-tool`, `file`, or `none` at the top level or in
+`campus`. `auto` prefers Python keyring and then secret-tool; it never falls back
+to the plaintext credential file.
 
 ## Batch files
 
@@ -136,7 +139,28 @@ Batch execution rules:
 - each job uses the normal destination checks, manifests, retry behavior, and
   optional `--atomic` publication semantics.
 
-The Python API is `load_jobs(path)` plus
-`run_batch(jobs, runner, dry_run=True)`. The runner receives a job and the
-`dry_run` keyword and is responsible for adapter, channel, and authentication
-integration.
+### Offline batch validation
+
+Use `--validate` when only the batch file needs to be checked:
+
+```bash
+scholar-fetch batch ./jobs.json --validate --json
+scholar-fetch batch ./jobs.json --validate
+```
+
+This mode parses the batch, rejects invalid dependencies or cycles, validates
+each adapter's argument names, types, choices, and job constraints, and checks
+destination paths without creating them. It does not create a `Channel`, access
+the network, read credentials, or attempt login. `--validate`, `--dry-run`, and
+`--apply` are mutually exclusive; the default remains dry-run.
+
+A valid result contains `validated: true`, `status: "success"`, and one
+`status: "validated"` entry per job in stable dependency order. JSON mode emits
+that object; text mode prints a concise offline summary. Validation exits `0`
+when all jobs are valid, `1` for invalid batch data or destinations, and `2` for
+command-line usage errors.
+
+The Python API is `load_jobs(path)` plus `validate_batch(jobs)` for offline
+checks or `run_batch(jobs, runner, dry_run=True)` for execution. The runner
+receives a job and the `dry_run` keyword and is responsible for adapter, channel,
+and authentication integration.

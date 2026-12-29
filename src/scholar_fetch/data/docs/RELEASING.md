@@ -5,6 +5,52 @@ Releases are created by `.github/workflows/release.yml` when a tag matching
 checks before building the wheel and sdist. It does **not** publish to PyPI and
 does not require a PyPI token.
 
+## Release rehearsal
+
+Use the manually triggered **Release Rehearsal** workflow
+(`.github/workflows/release-rehearsal.yml`) to exercise the release build without
+creating a release or publishing a package. It has no tag trigger and
+intentionally contains no GitHub Release or PyPI publication step.
+
+From a source checkout, run it against the branch you want to rehearse:
+
+```bash
+gh workflow run release-rehearsal.yml --ref main
+```
+
+Or open **Actions → Release Rehearsal → Run workflow** in GitHub and choose the
+branch. Watch the run with:
+
+```bash
+gh run list --workflow release-rehearsal.yml --limit 1
+gh run watch <run-id>
+```
+
+The rehearsal runs the same tests, lint, formatting, and type checks as the
+release build, then builds the wheel and sdist, generates the Syft SBOM and
+`SHA256SUMS`, and creates GitHub artifact attestations. It writes the provenance
+bundle and `RELEASE_METADATA.txt`, runs the offline release verifier, and uploads
+the complete directory as the `release-rehearsal-artifacts` Actions artifact.
+Artifacts are retained for 14 days and can be downloaded with:
+
+```bash
+gh run download <run-id> -n release-rehearsal-artifacts
+```
+
+The rehearsal uses only `contents: read`, `id-token: write`, and
+`attestations: write`; it never receives `contents: write`. Minisign signing is
+optional and uses the same two repository secrets as the release workflow. When
+both secrets are present, the rehearsal signs `SHA256SUMS` and immediately
+verifies the signature. If either secret is missing, it emits an explicit warning
+and records `minisign=skipped (missing optional secret(s): ...)` in
+`RELEASE_METADATA.txt`, while still completing the rehearsal. Invalid configured
+keys or failed signature verification fail the run.
+
+`RELEASE_METADATA.txt` also records `mode=release-rehearsal`, the selected ref and
+ref type, commit SHA, workflow run URL, SBOM/checksum/provenance filenames, and the
+attestation URL. Creating an attestation record is part of the provenance check;
+it does not create a GitHub Release or publish a Python package.
+
 ## Before tagging
 
 1. Update the version in `pyproject.toml` and the release notes in

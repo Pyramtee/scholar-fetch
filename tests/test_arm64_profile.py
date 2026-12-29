@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import platform
 import re
+import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
 PROFILES = ROOT / "src" / "scholar_fetch" / "profiles"
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -41,6 +44,16 @@ class Arm64ProfileTests(unittest.TestCase):
 
     def test_architecture_marker_is_arm64(self):
         self.assertEqual(self.profile["architecture"], "arm64")
+
+    @unittest.skipUnless(
+        platform.machine().lower() in {"aarch64", "arm64"},
+        "requires an arm64 runner",
+    )
+    def test_arm64_runner_selects_arm64_defaults(self):
+        from scholar_fetch import config, packages
+
+        self.assertEqual(config._default_profile_name(), "v2-arm64")
+        self.assertEqual(packages.browser_libs(), self.browser_libs)
 
     def test_scholartool_uses_official_arm64_artifact(self):
         scholartool = self.profile["packages"]["scholartool"]

@@ -103,7 +103,7 @@ scholar-fetch auth logout
 
 If pipx was used for installation, include the `auth` extra in the pipx install command shown in [Installation](INSTALL_EN.md).
 
-The `auto` credential backend prefers Python keyring and then `secret-tool`. It fails closed when neither secure backend is available and never silently falls back to a plaintext file. The legacy file backend is used only when `credential_store` is explicitly set to `file`; it stores plaintext and is not recommended.
+The `auto` credential backend prefers Python keyring and then `secret-tool`. It fails closed when neither secure backend is available and never silently falls back to a plaintext file. Set `credential_store` to `auto`, `keyring`, `secret-tool`, `file`, or `none` at the top level or under `campus` to persist the choice. The legacy file backend stores plaintext and is not recommended.
 
 Never pass passwords through command-line arguments, environment variables, logs, or issue reports. `auth setup` uses hidden input and stores credentials through the selected backend. `auth logout` removes the stored entry.
 
@@ -118,9 +118,9 @@ scholar-fetch auth login --backend secret-tool
 
 The check does not read stored credentials. It exits with status 3 when the
 backend is unavailable and prints installation guidance instead of prompting for
-an account or password. A backend override applies to that invocation; use the
-same `--backend` value for a later `auth login` when the credential was stored
-outside the configured default. JSON mode never prompts for credentials.
+an account or password. A `--backend` override applies to that invocation. To
+make it the default, persist `credential_store: "secret-tool"` in `site.json`.
+JSON mode never prompts for credentials.
 
 Automatic providers must:
 

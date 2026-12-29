@@ -302,10 +302,11 @@ def validate_config(config: Mapping[str, Any]) -> None:
     if config.get("credential_store", "auto") not in (
         "auto",
         "keyring",
+        "secret-tool",
         "file",
         "none",
     ):
-        raise ConfigError("credential_store 必须是 auto/keyring/file/none")
+        raise ConfigError("credential_store 必须是 auto/keyring/secret-tool/file/none")
     if config.get("credential_file") is not None:
         _path_value(config["credential_file"], "credential_file")
 
@@ -324,10 +325,13 @@ def validate_config(config: Mapping[str, Any]) -> None:
     ] not in (
         "auto",
         "keyring",
+        "secret-tool",
         "file",
         "none",
     ):
-        raise ConfigError("campus.credential_store 必须是 auto/keyring/file/none")
+        raise ConfigError(
+            "campus.credential_store 必须是 auto/keyring/secret-tool/file/none"
+        )
     if campus.get("credential_file") is not None:
         _path_value(campus["credential_file"], "campus.credential_file")
     if campus.get("portal_url") is not None:

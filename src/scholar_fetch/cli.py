@@ -200,7 +200,14 @@ def parser() -> argparse.ArgumentParser:
     batch = add("batch", "批量执行任务文件")
     batch.add_argument("job_file", type=Path)
     batch_mode = batch.add_mutually_exclusive_group()
-    batch_mode.add_argument("--dry-run", action="store_true", help="只校验和显示任务")
+    batch_mode.add_argument(
+        "--dry-run", action="store_true", help="预检并显示任务（默认）"
+    )
+    batch_mode.add_argument(
+        "--validate",
+        action="store_true",
+        help="离线校验任务参数和目标目录，不创建通道或登录",
+    )
     batch_mode.add_argument("--apply", action="store_true", help="实际执行")
 
     def download_options(command: argparse.ArgumentParser) -> None:
@@ -338,7 +345,7 @@ def _auth_check(config: dict[str, Any]) -> dict[str, Any]:
         "diagnostics": diagnostics("auth", config),
         "status": "ready",
     }
-    if provider.name != "manual":
+    if getattr(provider, "requires_credentials", False):
         backend = auth.credentials.credential_backend_status(config)
         result["credentials"] = backend
         if not backend.get("available"):
@@ -445,10 +452,14 @@ def run(args: argparse.Namespace) -> Any:
         "install-en",
         "campus-en",
         "quickstart-en",
+        "quickstart-zh",
         "supported-sources",
         "state",
+        "state-zh",
         "plans",
+        "plans-zh",
         "releasing",
+        "sandbox-ci",
         "providers",
         "provider-plugins",
         "adapter-plugins",
@@ -562,12 +573,12 @@ def run(args: argparse.Namespace) -> Any:
         if args.action == "setup":
             provider = get_provider(config["campus_provider"])
             if args.check:
-                if provider.name == "manual":
+                if not getattr(provider, "requires_credentials", False):
                     return auth.setup(config, backend=args.backend)
                 return auth.credentials.credential_backend_status(
                     config, backend=args.backend
                 )
-            if args.json and provider.name != "manual":
+            if args.json and getattr(provider, "requires_credentials", False):
                 raise ConfigError(
                     "JSON 模式不支持交互式凭据输入；请运行 auth setup（不带 --json）"
                 )
@@ -618,6 +629,11 @@ def run(args: argparse.Namespace) -> Any:
             destination = getattr(
                 args, "local_dir", None
             ) or adapter.default_destination(job)
+
+    if args.cmd == "batch" and getattr(args, "validate", False):
+        from .batch import load_jobs, validate_batch
+
+        return validate_batch(load_jobs(args.job_file))
 
     profile, profile_reference = _profile(config, args.profile)
     config["profile_reference"] = profile_reference
@@ -938,9 +954,14 @@ def _print_text_result(args: argparse.Namespace, data: dict[str, Any]) -> None:
             for path in paths:
                 print(" ", path)
     elif args.cmd == "batch":
-        print("Batch:", data["status"], "(dry-run)" if data["dry_run"] else "")
-        for job in data["jobs"]:
-            print(" ", job["name"], job["status"], job.get("error", ""))
+        if data.get("validated"):
+            print("Batch: validated (offline)")
+            for job in data["jobs"]:
+                print(" ", job["name"], job["adapter"], job["dest"], job["status"])
+        else:
+            print("Batch:", data["status"], "(dry-run)" if data["dry_run"] else "")
+            for job in data["jobs"]:
+                print(" ", job["name"], job["status"], job.get("error", ""))
     else:
         for key, value in data.items():
             # run() returns explicitly requested local results, never credential values.

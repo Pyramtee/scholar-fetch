@@ -105,6 +105,10 @@ class Channel:
             profile = {**profile, "domains": [self.host]}
         else:
             self.host = self.adapter.default_host
+            domains = list(profile.get("domains", []))
+            if self.host not in domains:
+                domains.append(self.host)
+            profile = {**profile, "domains": domains}
         self.profile = profile
         self.debug = debug
         self.selected: dict[str, Any] | None = None
@@ -202,6 +206,7 @@ class Channel:
         address = self.selected["targets"][host]
         system_ca = self.config.get("ca_bundle") or "/etc/ssl/certs/ca-certificates.crt"
         context = ssl.create_default_context(cafile=system_ca)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_verify_locations(
             cadata=base64.b64decode(self.selected["trust"]).decode("ascii")
         )
@@ -278,12 +283,17 @@ class Channel:
     def download(self, job: dict[str, Any], stage: Path) -> dict[str, Any]:
         if not self.selected:
             raise RuntimeError("通道尚未激活")
+        adapter_mount, adapter_top_level = self.adapter.module_mount()
         request = {
             **self.selected,
             "job": job,
             "timeout": self.config["http_timeout"],
             "max_log_bytes": self.config.get("max_log_bytes", 16 * 1024 * 1024),
             "adapter_path": str(self.adapter.module_file()),
+            "adapter_mount_path": str(adapter_mount),
+            "adapter_top_level": adapter_top_level,
+            "adapter_module": self.adapter.module,
+            "adapter_root": "/adapter-root",
             "adapter_runtime": self.adapter.runtime,
         }
         if self.adapter.runtime == "hf":

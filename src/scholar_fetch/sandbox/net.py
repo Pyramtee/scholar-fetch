@@ -613,6 +613,26 @@ def inside():
             str(PROGRESS),
             "/progress.py",
         ]
+        adapter_mount = request_config.get("adapter_mount_path")
+        adapter_top_level = request_config.get("adapter_top_level")
+        adapter_module = request_config.get("adapter_module")
+        if adapter_mount and adapter_top_level and adapter_module:
+            mount = Path(adapter_mount)
+            if (
+                not isinstance(adapter_top_level, str)
+                or not adapter_top_level.isidentifier()
+                or not isinstance(adapter_module, str)
+                or not adapter_module
+            ):
+                raise ValueError("invalid adapter import metadata")
+            destination = "/adapter-root/" + adapter_top_level
+            if mount.is_dir():
+                pass
+            elif mount.is_file():
+                destination += ".py"
+            else:
+                raise ValueError("adapter import root not found")
+            cmd += ["--dir", "/adapter-root", "--ro-bind", str(mount), destination]
         if runtime == "hf":
             hf_python, hf_stdlib, _hf_version, hf_site, hf_multiarch = (
                 hf_runtime_paths()

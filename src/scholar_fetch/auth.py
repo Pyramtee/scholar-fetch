@@ -47,12 +47,12 @@ def setup(config: Mapping[str, Any], backend: str | None = None) -> dict[str, An
     """Interactively store credentials for the configured automatic provider."""
 
     provider = get_provider(config.get("campus_provider", "manual"))
-    if provider.name == "manual":
+    if not getattr(provider, "requires_credentials", False):
         return {
             "schema_version": 1,
             "provider": provider.name,
             "status": "not_required",
-            "message": "manual provider 不需要校园凭据",
+            "message": f"{provider.name} provider 不需要校园凭据",
         }
     backend_info = credentials.setup_backend(config, backend)
     account = input("校园账号: ").strip()
@@ -79,7 +79,7 @@ def logout(config: Mapping[str, Any], backend: str | None = None) -> dict[str, A
     """Delete locally stored credentials and invoke an optional provider hook."""
 
     provider = get_provider(config.get("campus_provider", "manual"))
-    if provider.name == "manual":
+    if not getattr(provider, "requires_credentials", False):
         return {
             "schema_version": 1,
             "provider": provider.name,

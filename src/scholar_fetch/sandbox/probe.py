@@ -143,11 +143,18 @@ elif mode == "fetch":
         Path("/seed/ca-certificates.crt").read_bytes() + b"\n" + ca
     )
     runtime = cfg.get("adapter_runtime", "hf" if cfg["service"] == "hf" else "python")
+    adapter_env = dict(
+        os.environ,
+        SSL_CERT_FILE="/tmp/limited.crt",
+        REQUESTS_CA_BUNDLE="/tmp/limited.crt",
+        SCHOLAR_FETCH_ADAPTER_ROOT=cfg.get("adapter_root", "/adapter-root"),
+        SCHOLAR_FETCH_ADAPTER_MODULE=cfg.get("adapter_module", ""),
+    )
     if runtime != "hf":
         py = os.environ.get("SCHOLAR_FETCH_GCS_PYTHON", sys.executable)
-        os.execve(py, [py, "-I", "-B", "-S", "/adapter.py"], dict(os.environ))
+        os.execve(py, [py, "-I", "-B", "-S", "/hf_bootstrap.py"], adapter_env)
     env = dict(
-        os.environ,
+        adapter_env,
         HF_HUB_DISABLE_XET="1",
         HF_HOME="/tmp/hf-home",
         HF_HUB_DISABLE_IMPLICIT_TOKEN="1",

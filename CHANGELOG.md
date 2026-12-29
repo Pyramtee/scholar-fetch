@@ -32,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - arm64 ScholarTool profile 与架构相关浏览器依赖；英文安装、quickstart、校园认证和支持来源文档。
 - CI、CodeQL、secret scan、Dependabot 和 tag release workflows；release 同时生成 SHA-256 校验清单。
 - 锁定开发依赖、真实沙箱集成 workflow、SBOM、GitHub provenance 和可选 minisign 签名；不发布 PyPI。
+- 手动 Release rehearsal workflow、arm64 离线 CI、中文快速开始/计划/状态文档，以及沙箱 runner 验收清单。
+- 进度事件节流与最终刷新、TLS 1.2 最低版本、插件包导入与 CA 配置修复。
+- 持久化 `secret-tool` 凭据后端、离线 `batch --validate`、provider 凭据能力声明。
 - 安全策略、贡献指南、行为准则和 MIT 许可证。
 
 ### Security

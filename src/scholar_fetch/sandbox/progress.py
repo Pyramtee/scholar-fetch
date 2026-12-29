@@ -1,9 +1,9 @@
 """Thread-safe, machine-readable download progress events.
 
-The adapter writes one ``PROGRESS {...}`` JSON line to stderr for every update.
-The host process is responsible for rendering those events as a TTY progress
-bar.  ``speed`` is bytes per second and ``eta`` is seconds (or ``None`` when
-there is not enough information yet).
+The adapter writes rate-limited ``PROGRESS {...}`` JSON lines to stderr.  The
+host process is responsible for rendering those events as a TTY progress bar.
+``speed`` is bytes per second and ``eta`` is seconds (or ``None`` when there is
+not enough information yet).
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from typing import Callable, TextIO
 
 
 class Progress:
-    """Accumulate transferred bytes and emit progress events when enabled.
+    """Accumulate transferred bytes and emit rate-limited progress events.
 
     Progress is disabled for non-TTY streams and ``quiet`` jobs.  ``verbose``
     controls diagnostics, not the default terminal progress display.  A host
@@ -24,6 +24,8 @@ class Progress:
     to override the stream check; this is useful when the adapter's stderr is a
     pipe inside the sandbox.
     """
+
+    _EMIT_INTERVAL = 0.05
 
     def __init__(
         self,
@@ -50,6 +52,8 @@ class Progress:
             tty = bool(configured_tty)
         self._enabled = tty and not bool(job.get("quiet"))
         self._started = self._clock() if self._enabled else 0.0
+        self._last_emitted: float | None = None
+        self._closed = False
 
     def advance(self, amount: int) -> None:
         """Record newly transferred bytes and emit an update."""
@@ -57,7 +61,7 @@ class Progress:
             raise ValueError("progress amount must be a non-negative integer")
         with self._lock:
             self.done = min(self.total, self.done + amount)
-            self._emit_locked()
+            self._emit_locked(force=self.done >= self.total)
 
     def resume(self, amount: int) -> None:
         """Exclude already downloaded bytes from the expected transfer total."""
@@ -68,7 +72,7 @@ class Progress:
             if amount > self.total:
                 raise ValueError("progress resume amount exceeds total")
             self.total -= amount
-            self._emit_locked()
+            self._emit_locked(force=True)
 
     def add_total(self, amount: int) -> None:
         """Increase the expected total, e.g. when a server ignores Range."""
@@ -78,10 +82,16 @@ class Progress:
             return
         with self._lock:
             self.total += amount
-            self._emit_locked()
+            self._emit_locked(force=True)
 
     def close(self) -> None:
-        """Release resources; emitted updates are flushed immediately."""
+        """Flush the latest state, even if the update interval has not elapsed."""
+
+        with self._lock:
+            if self._closed:
+                return
+            self._emit_locked(force=True)
+            self._closed = True
 
     def __enter__(self) -> Progress:
         return self
@@ -89,10 +99,17 @@ class Progress:
     def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
         self.close()
 
-    def _emit_locked(self) -> None:
-        if not self._enabled:
+    def _emit_locked(self, *, force: bool = False) -> None:
+        if not self._enabled or self._closed:
             return
-        elapsed = max(0.0, self._clock() - self._started)
+        now = self._clock()
+        if (
+            not force
+            and self._last_emitted is not None
+            and now - self._last_emitted < self._EMIT_INTERVAL
+        ):
+            return
+        elapsed = max(0.0, now - self._started)
         speed = self.done / elapsed if elapsed > 0 else 0.0
         if self.done >= self.total:
             eta = 0.0
@@ -109,6 +126,7 @@ class Progress:
         try:
             self._stream.write("PROGRESS " + json.dumps(event) + "\n")
             self._stream.flush()
+            self._last_emitted = now
         except (OSError, ValueError):
             # A closed progress stream must never fail an otherwise valid download.
             self._enabled = False

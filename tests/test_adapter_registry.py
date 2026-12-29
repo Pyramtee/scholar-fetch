@@ -216,6 +216,9 @@ class AdapterRegistryTests(unittest.TestCase):
             EntryPoint("demo", object()),
             EntryPoint("demo", bad_runtime),
             EntryPoint("demo", missing_methods),
+            EntryPoint("demo", ExternalSpec(name="Bad Name")),
+            EntryPoint("demo", ExternalSpec(name="status")),
+            EntryPoint("demo", ExternalSpec(module="not-a-module")),
             EntryPoint("demo", ImportError("broken plugin")),
         ]
         for entry_point in cases:
@@ -247,6 +250,9 @@ class AdapterRegistryTests(unittest.TestCase):
             GCS_SPEC.module_file(),
             (ROOT / "src/scholar_fetch/gcs_adapter.py").resolve(),
         )
+        mount, top_level = GCS_SPEC.module_mount()
+        self.assertEqual(mount, (ROOT / "src/scholar_fetch").resolve())
+        self.assertEqual(top_level, "scholar_fetch")
 
         with tempfile.TemporaryDirectory() as directory:
             module_path = Path(directory) / "external_adapter_fixture.py"
@@ -256,6 +262,9 @@ class AdapterRegistryTests(unittest.TestCase):
             self.addCleanup(sys.modules.pop, "external_adapter_fixture", None)
             spec = ExternalSpec(module="external_adapter_fixture")
             self.assertEqual(spec.module_file(), module_path.resolve())
+            self.assertEqual(
+                spec.module_mount(), (module_path.resolve(), "external_adapter_fixture")
+            )
 
     def test_module_file_errors_are_config_errors(self) -> None:
         with self.assertRaises(ConfigError):

@@ -202,8 +202,11 @@ def _ssl_context(
             pem = base64.b64decode(trust, validate=True)
             if len(pem) > MAX_CA_BYTES:
                 raise PortalProbeError("门户 CA 数据过大")
-            return ssl.create_default_context(cadata=pem.decode("ascii"))
-        return ssl.create_default_context(cafile=cafile)
+            context = ssl.create_default_context(cadata=pem.decode("ascii"))
+        else:
+            context = ssl.create_default_context(cafile=cafile)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        return context
     except PortalProbeError:
         raise
     except (OSError, UnicodeError, ValueError, binascii.Error):

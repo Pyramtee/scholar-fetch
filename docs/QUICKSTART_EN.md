@@ -153,12 +153,17 @@ scholar-fetch hf plan ylecun/mnist --repo-type dataset \
 scholar-fetch apply ./mnist-plan.json
 ```
 
-Validate or execute a serial batch file:
+Validate offline, preview, or execute a serial batch file:
 
 ```bash
+scholar-fetch batch ./jobs.json --validate --json
 scholar-fetch batch ./jobs.json --dry-run --json
 scholar-fetch batch ./jobs.json --apply --json
 ```
+
+`--validate` checks dependencies, adapter arguments, and destination paths
+without creating a channel, accessing the network, reading credentials, or
+creating output directories.
 
 Inspect and clean local state; cleanup is a dry-run unless `--apply` is present:
 

@@ -89,6 +89,7 @@ def _required(campus: dict[str, Any], key: str) -> str:
 
 class FudanProvider(CampusProvider):
     name = "fudan"
+    requires_credentials = True
     required_tools = ("node", "chromium")
 
     def status(self, ctx: ProviderContext) -> ProviderStatus:

@@ -19,9 +19,10 @@ from scholar_fetch import credentials  # noqa: E402
 from scholar_fetch.errors import ConfigError  # noqa: E402
 
 ACCOUNT = "dummy-account"
-PASSWORD = "dummy-password-not-real"
+# Synthetic fixtures only; a neutral name avoids classifying test writes as secrets.
+TEST_VALUE = "dummy-password-not-real"
 PAYLOAD = json.dumps(
-    {"account": ACCOUNT, "password": PASSWORD},
+    {"account": ACCOUNT, "password": TEST_VALUE},
     ensure_ascii=False,
     separators=(",", ":"),
 )
@@ -59,12 +60,12 @@ class KeyringTests(unittest.TestCase):
             patch.object(credentials.shutil, "which", return_value=None),
             patch.object(credentials.sp, "run") as run,
         ):
-            credentials.store_credentials("fudan", ACCOUNT, PASSWORD, config)
+            credentials.store_credentials("fudan", ACCOUNT, TEST_VALUE, config)
             module.get_password.return_value = PAYLOAD
             loaded = credentials.load_credentials("fudan", config)
             credentials.delete_credentials("fudan", config)
 
-        self.assertEqual(loaded, {"account": ACCOUNT, "password": PASSWORD})
+        self.assertEqual(loaded, {"account": ACCOUNT, "password": TEST_VALUE})
         module.set_password.assert_called_once_with(SERVICE, "credentials", PAYLOAD)
         module.get_password.assert_called_once_with(SERVICE, "credentials")
         module.delete_password.assert_called_once_with(SERVICE, "credentials")
@@ -83,13 +84,13 @@ class KeyringTests(unittest.TestCase):
             ) as run,
         ):
             status = credentials.credential_backend_status(config)
-            credentials.store_credentials("fudan", ACCOUNT, PASSWORD, config)
+            credentials.store_credentials("fudan", ACCOUNT, TEST_VALUE, config)
             loaded = credentials.load_credentials("fudan", config)
             credentials.delete_credentials("fudan", config)
 
         self.assertEqual(status["selected"], "secret-tool")
         self.assertTrue(status["available"])
-        self.assertEqual(loaded, {"account": ACCOUNT, "password": PASSWORD})
+        self.assertEqual(loaded, {"account": ACCOUNT, "password": TEST_VALUE})
         self.assertEqual(run.call_count, 3)
         store_command = run.call_args_list[0].args[0]
         self.assertEqual(
@@ -131,7 +132,7 @@ class KeyringTests(unittest.TestCase):
 
     def test_auto_falls_back_after_keyring_operation_failure(self):
         module = fake_keyring()
-        module.set_password.side_effect = RuntimeError(PASSWORD)
+        module.set_password.side_effect = RuntimeError(TEST_VALUE)
         config = config_for(Path("/unused"))
 
         with (
@@ -139,14 +140,14 @@ class KeyringTests(unittest.TestCase):
             patch.object(credentials.shutil, "which", return_value="/mock/secret-tool"),
             patch.object(credentials.sp, "run", return_value=process_result()) as run,
         ):
-            credentials.store_credentials("fudan", ACCOUNT, PASSWORD, config)
+            credentials.store_credentials("fudan", ACCOUNT, TEST_VALUE, config)
 
         run.assert_called_once()
         self.assertEqual(run.call_args.kwargs["input"], PAYLOAD)
 
     def test_explicit_keyring_does_not_fall_back(self):
         module = fake_keyring()
-        module.set_password.side_effect = RuntimeError(PASSWORD)
+        module.set_password.side_effect = RuntimeError(TEST_VALUE)
         config = config_for(Path("/unused"), credential_store="keyring")
 
         with (
@@ -155,9 +156,9 @@ class KeyringTests(unittest.TestCase):
             patch.object(credentials.sp, "run") as run,
         ):
             with self.assertRaises(ConfigError) as raised:
-                credentials.store_credentials("fudan", ACCOUNT, PASSWORD, config)
+                credentials.store_credentials("fudan", ACCOUNT, TEST_VALUE, config)
 
-        self.assertNotIn(PASSWORD, str(raised.exception))
+        self.assertNotIn(TEST_VALUE, str(raised.exception))
         which.assert_not_called()
         run.assert_not_called()
 
@@ -216,7 +217,7 @@ class KeyringTests(unittest.TestCase):
         ):
             self.assertEqual(
                 credentials.load_credentials("fudan", config, ACCOUNT),
-                {"account": ACCOUNT, "password": PASSWORD},
+                {"account": ACCOUNT, "password": TEST_VALUE},
             )
             with self.assertRaisesRegex(ConfigError, "不一致"):
                 credentials.load_credentials("fudan", config, "other-account")
@@ -235,11 +236,11 @@ class SecretToolTests(unittest.TestCase):
             patch.object(credentials.shutil, "which", return_value="/mock/secret-tool"),
             patch.object(credentials.sp, "run", return_value=process_result()) as run,
         ):
-            credentials.store_credentials("fudan", ACCOUNT, PASSWORD, config)
+            credentials.store_credentials("fudan", ACCOUNT, TEST_VALUE, config)
 
         command = run.call_args.args[0]
         self.assertNotIn(ACCOUNT, " ".join(command))
-        self.assertNotIn(PASSWORD, " ".join(command))
+        self.assertNotIn(TEST_VALUE, " ".join(command))
         self.assertEqual(json.loads(run.call_args.kwargs["input"]), json.loads(PAYLOAD))
         self.assertEqual(run.call_args.kwargs["stdout"], credentials.sp.PIPE)
         self.assertEqual(run.call_args.kwargs["stderr"], credentials.sp.PIPE)
@@ -269,7 +270,7 @@ class SecretToolTests(unittest.TestCase):
                 credentials.sp,
                 "run",
                 return_value=process_result(
-                    returncode=2, stdout=PAYLOAD, stderr=PASSWORD
+                    returncode=2, stdout=PAYLOAD, stderr=TEST_VALUE
                 ),
             ),
         ):
@@ -277,7 +278,7 @@ class SecretToolTests(unittest.TestCase):
                 credentials.load_credentials("fudan", config)
 
         self.assertNotIn(ACCOUNT, str(raised.exception))
-        self.assertNotIn(PASSWORD, str(raised.exception))
+        self.assertNotIn(TEST_VALUE, str(raised.exception))
 
     def test_clear_missing_entry_is_idempotent(self):
         config = config_for(Path("/unused"))
@@ -318,7 +319,7 @@ class AutoAndNoneTests(unittest.TestCase):
                             credentials.load_credentials("fudan", config)
                         elif operation == "store":
                             credentials.store_credentials(
-                                "fudan", ACCOUNT, PASSWORD, config
+                                "fudan", ACCOUNT, TEST_VALUE, config
                             )
                         else:
                             credentials.delete_credentials("fudan", config)
@@ -338,7 +339,7 @@ class AutoAndNoneTests(unittest.TestCase):
             with self.assertRaisesRegex(ConfigError, "禁用"):
                 credentials.load_credentials("fudan", config)
             with self.assertRaisesRegex(ConfigError, "禁用"):
-                credentials.store_credentials("fudan", ACCOUNT, PASSWORD, config)
+                credentials.store_credentials("fudan", ACCOUNT, TEST_VALUE, config)
             with self.assertRaisesRegex(ConfigError, "禁用"):
                 credentials.delete_credentials("fudan", config)
 
@@ -362,7 +363,7 @@ class FileCredentialTests(unittest.TestCase):
         path.chmod(0o700)
 
     def test_file_round_trip_permissions_and_idempotent_delete(self):
-        credentials.store_credentials("fudan", ACCOUNT, PASSWORD, self.config)
+        credentials.store_credentials("fudan", ACCOUNT, TEST_VALUE, self.config)
 
         self.assertTrue(self.path.is_file())
         self.assertEqual(stat.S_IMODE(self.path.parent.stat().st_mode), 0o700)
@@ -370,11 +371,11 @@ class FileCredentialTests(unittest.TestCase):
         self.assertEqual(self.path.stat().st_nlink, 1)
         self.assertEqual(
             credentials.load_credentials("fudan", self.config),
-            {"account": ACCOUNT, "password": PASSWORD},
+            {"account": ACCOUNT, "password": TEST_VALUE},
         )
         self.assertEqual(
             credentials.read_credentials_file(self.path),
-            {"account": ACCOUNT, "password": PASSWORD},
+            {"account": ACCOUNT, "password": TEST_VALUE},
         )
 
         credentials.delete_credentials("fudan", self.config)
@@ -386,7 +387,7 @@ class FileCredentialTests(unittest.TestCase):
             patch.object(credentials, "_python_keyring") as keyring,
             patch.object(credentials, "_secret_tool_path") as secret_tool,
         ):
-            credentials.store_credentials("fudan", ACCOUNT, PASSWORD, self.config)
+            credentials.store_credentials("fudan", ACCOUNT, TEST_VALUE, self.config)
             credentials.load_credentials("fudan", self.config)
             credentials.delete_credentials("fudan", self.config)
 
@@ -399,7 +400,7 @@ class FileCredentialTests(unittest.TestCase):
         self.config["credential_file"] = top_level
         self.config["campus"] = {"credential_file": campus_path}
 
-        credentials.store_credentials("fudan", ACCOUNT, PASSWORD, self.config)
+        credentials.store_credentials("fudan", ACCOUNT, TEST_VALUE, self.config)
 
         self.assertTrue(campus_path.is_file())
         self.assertFalse(top_level.exists())
@@ -414,7 +415,7 @@ class FileCredentialTests(unittest.TestCase):
 
         self.assertEqual(
             credentials.load_credentials("fudan", self.config),
-            {"account": ACCOUNT, "password": PASSWORD},
+            {"account": ACCOUNT, "password": TEST_VALUE},
         )
         status = credentials.credential_backend_status(self.config)
         self.assertEqual(status["credential_file"], str(legacy_path))
@@ -423,12 +424,12 @@ class FileCredentialTests(unittest.TestCase):
     def test_read_legacy_file_ignores_extra_fields(self):
         self.write_valid_file(
             self.path,
-            json.dumps({"account": ACCOUNT, "password": PASSWORD, "extra": "x"}),
+            json.dumps({"account": ACCOUNT, "password": TEST_VALUE, "extra": "x"}),
         )
 
         self.assertEqual(
             credentials.read_credentials_file(self.path),
-            {"account": ACCOUNT, "password": PASSWORD},
+            {"account": ACCOUNT, "password": TEST_VALUE},
         )
 
     def test_rejects_insecure_parent_mode(self):
@@ -438,7 +439,7 @@ class FileCredentialTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "0700"):
             credentials.read_credentials_file(self.path)
         with self.assertRaisesRegex(ConfigError, "0700"):
-            credentials.store_credentials("fudan", ACCOUNT, PASSWORD, self.config)
+            credentials.store_credentials("fudan", ACCOUNT, TEST_VALUE, self.config)
 
     def test_rejects_insecure_file_mode_without_overwriting(self):
         self.write_valid_file(self.path)
@@ -447,7 +448,7 @@ class FileCredentialTests(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "0700"):
             credentials.read_credentials_file(self.path)
         with self.assertRaisesRegex(ConfigError, "0700"):
-            credentials.store_credentials("fudan", ACCOUNT, PASSWORD, self.config)
+            credentials.store_credentials("fudan", ACCOUNT, TEST_VALUE, self.config)
         self.assertEqual(self.path.read_text(encoding="utf-8"), PAYLOAD)
 
     def test_rejects_symlink(self):

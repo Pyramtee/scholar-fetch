@@ -21,8 +21,8 @@ from typing import Any, Literal
 
 from .errors import ConfigError
 
-_BACKENDS = ("auto", "keyring", "file", "none")
-_BACKEND_OVERRIDES = ("auto", "keyring", "secret-tool", "file", "none")
+_BACKENDS = ("auto", "keyring", "secret-tool", "file", "none")
+_BACKEND_OVERRIDES = _BACKENDS
 _PROVIDER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _MAX_CREDENTIAL_BYTES = 16384
 _SECRET_TOOL_TIMEOUT = 15
@@ -170,7 +170,9 @@ def _select_backend(
         else:
             requested, source = _store_setting(config, "credential_store", "auto")
             if requested not in _BACKENDS:
-                raise ConfigError("credential_store 必须是 auto/keyring/file/none")
+                raise ConfigError(
+                    "credential_store 必须是 auto/keyring/secret-tool/file/none"
+                )
     else:
         if backend not in _BACKEND_OVERRIDES:
             raise ConfigError("backend 必须是 auto/keyring/secret-tool/file/none")

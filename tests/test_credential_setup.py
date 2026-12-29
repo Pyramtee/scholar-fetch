@@ -78,19 +78,54 @@ class BackendGuidanceTests(unittest.TestCase):
         self.assertEqual(result["selected"], "secret-tool")
         self.assertTrue(result["available"])
 
-    def test_setup_backend_supports_explicit_secret_tool_override(self):
-        config = config_for(Path("/unused"), credential_store="file")
+    def test_setup_backend_supports_secret_tool_override_and_persisted_store(self):
+        cases = (
+            (
+                config_for(Path("/unused"), credential_store="file"),
+                "secret-tool",
+                "argument",
+            ),
+            (
+                config_for(Path("/unused"), credential_store="secret-tool"),
+                None,
+                "config",
+            ),
+            (
+                config_for(
+                    Path("/unused"),
+                    credential_store="file",
+                    campus={"credential_store": "secret-tool"},
+                ),
+                None,
+                "campus",
+            ),
+        )
+        for config, backend, source in cases:
+            with self.subTest(source=source):
+                with (
+                    patch.object(credentials, "_python_keyring") as keyring,
+                    patch.object(
+                        credentials,
+                        "_secret_tool_path",
+                        return_value="/mock/secret-tool",
+                    ),
+                ):
+                    result = credentials.setup_backend(config, backend)
+                self.assertEqual(result["backend"], "secret-tool")
+                self.assertEqual(result["selected"], "secret-tool")
+                self.assertEqual(result["source"], source)
+                keyring.assert_not_called()
+
+        config = config_for(Path("/unused"), credential_store="secret-tool")
         with (
             patch.object(credentials, "_python_keyring") as keyring,
-            patch.object(
-                credentials, "_secret_tool_path", return_value="/mock/secret-tool"
-            ),
+            patch.object(credentials, "_secret_tool_path", return_value=None),
+            patch.object(credentials, "read_credentials_file") as read_file,
         ):
-            result = credentials.setup_backend(config, "secret-tool")
-        self.assertEqual(result["backend"], "secret-tool")
-        self.assertEqual(result["selected"], "secret-tool")
-        self.assertEqual(result["source"], "argument")
+            with self.assertRaisesRegex(ConfigError, "secret-tool"):
+                credentials.setup_backend(config)
         keyring.assert_not_called()
+        read_file.assert_not_called()
 
     def test_setup_backend_rejects_invalid_override(self):
         with self.assertRaisesRegex(ConfigError, "backend"):

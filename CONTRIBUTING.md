@@ -25,7 +25,7 @@ mypy src/scholar_fetch
 python -m build
 ```
 
-离线测试使用 `python3 -m pytest`，应通过临时目录、伪造传输和模拟浏览器覆盖逻辑，不得访问真实账号、校园服务、Hugging Face 或 GCS。需要网络的集成测试必须显式启用，并且不能使用真实校园凭据。
+离线测试使用 `python3 -m pytest`，应通过临时目录、伪造传输和模拟浏览器覆盖逻辑，不得访问真实账号、校园服务、Hugging Face 或 GCS。需要网络的集成测试必须显式启用，并且不能使用真实校园凭据。真实沙箱 runner 的要求和人工传输验收清单见 [docs/SANDBOX_CI.md](docs/SANDBOX_CI.md)。
 
 构建后可在干净虚拟环境中检查 wheel：
 

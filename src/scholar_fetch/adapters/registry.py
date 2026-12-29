@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from importlib.metadata import entry_points
 from typing import Any, cast
 
@@ -11,6 +12,28 @@ from .gcs import GCS_SPEC
 from .hf import HF_SPEC
 
 ENTRY_POINT_GROUP = "scholar_fetch.adapters"
+RESERVED_NAMES = {
+    "status",
+    "doctor",
+    "auth",
+    "tool",
+    "docs",
+    "verify",
+    "config",
+    "campus",
+    "runtime",
+    "quickstart",
+    "setup",
+    "completion",
+    "cache",
+    "jobs",
+    "apply",
+    "batch",
+    "hf",
+    "gcs",
+}
+_NAME = re.compile(r"^[a-z][a-z0-9_-]*$")
+_MODULE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
 BUILTIN_SPECS: dict[str, AdapterSpec] = {
     "hf": HF_SPEC,
     "gcs": GCS_SPEC,
@@ -23,6 +46,7 @@ _METHODS = (
     "validate_job",
     "describe",
     "module_file",
+    "module_mount",
 )
 _CACHE: dict[str, AdapterSpec] | None = None
 
@@ -51,8 +75,12 @@ def _text(value: Any, field: str, owner: str) -> str:
 
 def _validate_spec(spec: Any, entry_point: str) -> None:
     owner = f"adapter entry point {entry_point!r}"
-    _text(getattr(spec, "name", None), "name", owner)
-    _text(getattr(spec, "module", None), "module", owner)
+    name = _text(getattr(spec, "name", None), "name", owner)
+    if not _NAME.fullmatch(name):
+        raise ConfigError(f"{owner} 字段 name 必须是 CLI 安全的名称")
+    module = _text(getattr(spec, "module", None), "module", owner)
+    if not _MODULE.fullmatch(module):
+        raise ConfigError(f"{owner} 字段 module 必须是 Python 模块名")
     _text(getattr(spec, "default_host", None), "default_host", owner)
     runtime = getattr(spec, "runtime", None)
     if runtime not in ("hf", "python"):
@@ -128,6 +156,8 @@ def load_adapters() -> dict[str, AdapterSpec]:
 
     for entry_point in _discover():
         spec = _load_spec(entry_point)
+        if spec.name in RESERVED_NAMES and spec.name not in BUILTIN_SPECS:
+            raise ConfigError(f"adapter 名称 {spec.name!r} 与内置命令冲突")
         # Built-in names are reserved. For duplicate external names, the first
         # discovered entry point wins as well.
         if spec.name in specs:
