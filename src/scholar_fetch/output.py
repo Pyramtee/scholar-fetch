@@ -1512,6 +1512,8 @@ def transfer(channel, job, output):
                     raise ChecksumMismatch("已有文件与独立 SHA-256 不符")
                 if job.get("source") == "gcs":
                     previous.update(download_bytes=0, transfer_seconds=0)
+                elif job.get("source") == "hf":
+                    previous.update(download_bytes=0, transfer_seconds=0)
                 try:
                     regular(journal)
                 except FileNotFoundError:

@@ -50,6 +50,7 @@ class ProgressTests(unittest.TestCase):
         progress = Progress({"progress_tty": True}, 2, stream, clock=lambda: now[0])
         now[0] = 1.0
         progress.advance(2)
+        progress.close()
         self.assertEqual(
             progress_events(stream),
             [{"done": 2, "total": 2, "speed": 2.0, "eta": 0.0}],

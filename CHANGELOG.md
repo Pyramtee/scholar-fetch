@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - JSON 模式将 provider/plugin 的意外 stdout 转发到 stderr，`auth_required` 退出码统一为 3，completion 不再加载配置。
 - Channel 强化 progress 事件校验、日志脱敏/截断、子进程清理和 profile 目标完整性检查。
 - 包缓存校验 SHA-256 路径键并使用原子临时文件；指南渲染改用标准库 HTMLParser，避免正则布局脆弱性。
+- Fudan 认证端点使用正确的校园 SNI 并加载 ScholarTool CA，修复自动登录恒返回 `unsupported` 的问题。
+- HF 复用本地文件时清零 `download_bytes` 和 `transfer_seconds`；进度完成事件不再重复输出。
 
 ## [0.2.0] - 2026-12-28
 

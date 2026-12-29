@@ -53,6 +53,7 @@ class Progress:
         self._enabled = tty and not bool(job.get("quiet"))
         self._started = self._clock() if self._enabled else 0.0
         self._last_emitted: float | None = None
+        self._last_event: dict[str, object] | None = None
         self._closed = False
 
     def advance(self, amount: int) -> None:
@@ -90,6 +91,12 @@ class Progress:
         with self._lock:
             if self._closed:
                 return
+            if (
+                self._last_event is not None
+                and self._last_event["done"] == self._last_event["total"]
+            ):
+                self._closed = True
+                return
             self._emit_locked(force=True)
             self._closed = True
 
@@ -117,7 +124,7 @@ class Progress:
             eta = (self.total - self.done) / speed
         else:
             eta = None
-        event = {
+        event: dict[str, object] = {
             "done": self.done,
             "total": self.total,
             "speed": round(speed, 2),
@@ -127,6 +134,7 @@ class Progress:
             self._stream.write("PROGRESS " + json.dumps(event) + "\n")
             self._stream.flush()
             self._last_emitted = now
+            self._last_event = event
         except (OSError, ValueError):
             # A closed progress stream must never fail an otherwise valid download.
             self._enabled = False
