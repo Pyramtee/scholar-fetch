@@ -103,7 +103,16 @@ class OutputTransactionTests(unittest.TestCase):
         key = {
             k: v
             for k, v in job.items()
-            if k not in ("workers", "dry_run", "sha256", "atomic")
+            if k
+            not in (
+                "workers",
+                "connections",
+                "min_split_size",
+                "range_retries",
+                "dry_run",
+                "sha256",
+                "atomic",
+            )
         }
         tag = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()[:20]
         return self.dest / ".scholar-fetch" / tag
@@ -459,10 +468,15 @@ class OutputTransactionTests(unittest.TestCase):
         self.assertEqual(json.loads(manifest.read_text()), changed)
         self.assertEqual((self.dest / "tiny").read_bytes(), b"tiny")
 
-    def test_atomic_is_excluded_from_task_key_and_reuses_manifest(self):
+    def test_runtime_tuning_is_excluded_from_task_key_and_reuses_manifest(self):
         files = {"tiny": b"tiny"}
         channel = FakeChannel(files)
-        job = self.job(revision="a" * 40)
+        job = self.job(
+            revision="a" * 40,
+            connections=4,
+            min_split_size=1024,
+            range_retries=2,
+        )
 
         def journal_exists(stage):
             self.assertTrue((self.state_for(job) / "publish-journal.json").exists())
@@ -473,7 +487,17 @@ class OutputTransactionTests(unittest.TestCase):
         self.assertEqual(first["manifest"], str(state / "manifest.json"))
         self.assertFalse((state / "publish-journal.json").exists())
 
-        second = output.transfer(channel, {**job, "atomic": True}, self.dest)
+        second = output.transfer(
+            channel,
+            {
+                **job,
+                "atomic": True,
+                "connections": 8,
+                "min_split_size": 4096,
+                "range_retries": 0,
+            },
+            self.dest,
+        )
 
         self.assertTrue(second["reused"])
         self.assertEqual(second["manifest"], str(state / "manifest.json"))
@@ -610,7 +634,16 @@ def test_recover_publication_at_each_journal_state(tmp_path: Path, crash_state: 
     key = {
         key: value
         for key, value in job.items()
-        if key not in ("workers", "dry_run", "sha256", "atomic")
+        if key
+        not in (
+            "workers",
+            "connections",
+            "min_split_size",
+            "range_retries",
+            "dry_run",
+            "sha256",
+            "atomic",
+        )
     }
     tag = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()[:20]
     state = dest / ".scholar-fetch" / tag
@@ -639,6 +672,36 @@ def test_recover_publication_at_each_journal_state(tmp_path: Path, crash_state: 
     assert (dest / "tiny").read_bytes() == b"tiny"
     assert unrelated.read_bytes() == b"keep"
     assert unrelated.stat().st_ino == unrelated_inode
+
+
+@pytest.mark.parametrize(
+    ("updates", "field"),
+    [
+        ({"connections": -1}, "connections"),
+        ({"connections": 17}, "connections"),
+        ({"connections": True}, "connections"),
+        ({"min_split_size": 0}, "min-split-size"),
+        ({"min_split_size": "8388608"}, "min-split-size"),
+        ({"range_retries": -1}, "range-retries"),
+        ({"range_retries": 11}, "range-retries"),
+    ],
+)
+def test_validate_job_rejects_invalid_range_options(updates, field):
+    job = {
+        "source": "hf",
+        "repo": "org/repo",
+        "repo_type": "model",
+        "files": [],
+        "revision": "main",
+        "include": None,
+        "exclude": None,
+        "workers": 1,
+        "dry_run": False,
+        "sha256": None,
+        **updates,
+    }
+    with pytest.raises(ValueError, match=field):
+        output.validate_job(job)
 
 
 if __name__ == "__main__":

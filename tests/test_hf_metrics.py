@@ -65,11 +65,20 @@ JOB = {
     "include": None,
     "exclude": None,
     "workers": 2,
+    "connections": 0,
+    "min_split_size": 8 * 1024 * 1024,
+    "range_retries": 3,
     "dry_run": False,
     "sha256": None,
     "quiet": True,
 }
 COMMON = {"repo_id": JOB["repo"], "repo_type": JOB["repo_type"]}
+RANGE_JOB = {
+    **JOB,
+    "connections": 2,
+    "min_split_size": 1024 * 1024,
+    "range_retries": 0,
+}
 
 
 def blob_id(data):
@@ -99,17 +108,18 @@ def repo_info(*items):
 
 
 class StreamResponse(io.BytesIO):
-    def __init__(self, body=b"", *, status_code=200, headers=None):
+    def __init__(self, body=b"", *, status_code=200, headers=None, chunk_size=2):
         super().__init__(body)
         self.status_code = status_code
         self.headers = headers or {}
+        self.chunk_size = chunk_size
 
     def raise_for_status(self):
         pass
 
     def iter_bytes(self, chunk_size=2):
         self.seek(0)
-        while block := self.read(2):
+        while block := self.read(self.chunk_size):
             yield block
 
 
@@ -165,6 +175,8 @@ class HfMetricsTests(unittest.TestCase):
         def stream(method, url, **kwargs):
             calls.append((method, url, kwargs))
             response = bodies[url.rsplit("/", 1)[-1]]
+            if callable(response):
+                response = response(kwargs)
             yield (
                 response
                 if isinstance(response, StreamResponse)
@@ -175,6 +187,22 @@ class HfMetricsTests(unittest.TestCase):
         session.stream = stream
         self.get_session.return_value = session
         return calls
+
+    def range_response(self, data, *, status_code=206, content_range=True):
+        def response(kwargs):
+            value = kwargs["headers"]["Range"].removeprefix("bytes=")
+            start, end = (int(part) for part in value.split("-", 1))
+            headers = {}
+            if content_range:
+                headers["Content-Range"] = f"bytes {start}-{end}/{len(data)}"
+            return StreamResponse(
+                data[start : end + 1],
+                status_code=status_code,
+                headers=headers,
+                chunk_size=64 * 1024,
+            )
+
+        return response
 
     def write_lfs_partial(self, item, data):
         part = hf.lfs_partial_path(COMMON, COMMIT, item, self.dst)
@@ -214,6 +242,149 @@ class HfMetricsTests(unittest.TestCase):
             [call(2) for _ in range(len(data) // 2)],
         )
         self.progress_class.return_value.close.assert_called_once_with()
+
+    def test_lfs_multi_range_download_verifies_and_cleans_controls(self):
+        data = bytes(range(256)) * (2 * 1024 * 1024 // 256)
+        item = lfs_item("weights.bin", data)
+        self.api.repo_info.return_value = repo_info(item)
+        calls = self.stream_session({"weights.bin": self.range_response(data)})
+
+        result = hf.fetch(RANGE_JOB, self.dst)
+
+        self.assertEqual(result["download_bytes"], len(data))
+        self.assertEqual(result["range_count"], 2)
+        self.assertEqual(result["connections_used"], 2)
+        self.assertEqual(result["resumed_bytes"], 0)
+        self.assertEqual(result["retries"], 0)
+        self.assertEqual((self.dst / item.rfilename).read_bytes(), data)
+        self.hub_url.assert_called_once_with(
+            repo_id="org/repo",
+            repo_type="model",
+            filename="weights.bin",
+            revision=COMMIT,
+        )
+        self.assertEqual(
+            {call[2]["headers"]["Range"] for call in calls},
+            {"bytes=0-1048575", "bytes=1048576-2097151"},
+        )
+        progress = self.progress_class.return_value
+        self.assertEqual(
+            sum(update.args[0] for update in progress.advance.call_args_list),
+            len(data),
+        )
+        progress.resume.assert_not_called()
+        progress.close.assert_called_once_with()
+        control = hf.range_control_path(COMMON, COMMIT, item, self.dst)
+        self.assertEqual(control, hf.range_control_path(COMMON, COMMIT, item, self.dst))
+        self.assertEqual(control.parent, self.dst / ".cache" / "ranges")
+        self.assertFalse(control.with_suffix("").exists())
+
+    def test_multi_range_preflight_reserves_space_for_assembly(self):
+        data = bytes(range(256)) * (2 * 1024 * 1024 // 256)
+        self.api.repo_info.return_value = repo_info(lfs_item("weights.bin", data))
+        hf.shutil.disk_usage.return_value.free = len(data) + 1
+
+        with self.assertRaisesRegex(SystemExit, "暂存空间不足"):
+            hf.fetch(RANGE_JOB, self.dst)
+
+        self.get_session.assert_not_called()
+
+    def test_range_metrics_are_aggregated_across_files(self):
+        data_by_name = {
+            "a.bin": b"a" * (2 * 1024 * 1024),
+            "b.bin": b"b" * (3 * 1024 * 1024),
+        }
+        self.api.repo_info.return_value = repo_info(
+            *(lfs_item(name, data) for name, data in data_by_name.items())
+        )
+        actual = {
+            "a.bin": {
+                "connections_used": 2,
+                "resumed_bytes": 100,
+                "retries": 3,
+            },
+            "b.bin": {
+                "connections_used": 3,
+                "resumed_bytes": 200,
+                "retries": 4,
+            },
+        }
+
+        def download_ranges(plan, fetch_chunks, target, **kwargs):
+            name = Path(target).name
+            (self.dst / name).write_bytes(data_by_name[name])
+            return {
+                "download_bytes": len(data_by_name[name]),
+                "range_count": plan["range_count"],
+                **actual[name],
+            }
+
+        with patch.object(hf, "download_ranges", side_effect=download_ranges) as engine:
+            result = hf.fetch({**RANGE_JOB, "connections": 3}, self.dst)
+
+        self.assertEqual(engine.call_count, 2)
+        self.assertEqual(result["download_bytes"], sum(map(len, data_by_name.values())))
+        self.assertEqual(result["range_count"], 5)
+        self.assertEqual(result["connections_used"], 3)
+        self.assertEqual(result["resumed_bytes"], 300)
+        self.assertEqual(result["retries"], 7)
+
+    def test_lfs_multi_range_unsupported_falls_back_to_single_stream(self):
+        data = b"x" * (2 * 1024 * 1024)
+        item = lfs_item("weights.bin", data)
+        self.api.repo_info.return_value = repo_info(item)
+
+        def response(kwargs):
+            if "Range" in kwargs["headers"]:
+                return StreamResponse(data, status_code=200, chunk_size=64 * 1024)
+            return StreamResponse(data, chunk_size=64 * 1024)
+
+        calls = self.stream_session({"weights.bin": response})
+
+        result = hf.fetch(RANGE_JOB, self.dst)
+
+        self.assertEqual((self.dst / item.rfilename).read_bytes(), data)
+        self.assertEqual(result["download_bytes"], len(data))
+        self.assertEqual(result["range_count"], 2)
+        self.assertEqual(result["connections_used"], 1)
+        self.assertEqual(result["resumed_bytes"], 0)
+        self.assertEqual(result["retries"], 0)
+        self.assertTrue(any("Range" in kwargs["headers"] for _, _, kwargs in calls))
+        self.assertTrue(any("Range" not in kwargs["headers"] for _, _, kwargs in calls))
+        progress = self.progress_class.return_value
+        self.assertEqual(
+            sum(update.args[0] for update in progress.advance.call_args_list),
+            len(data),
+        )
+        control = hf.range_control_path(COMMON, COMMIT, item, self.dst)
+        self.assertFalse(control.with_suffix("").exists())
+
+    def test_lfs_multi_range_rejects_invalid_content_range(self):
+        data = b"x" * (2 * 1024 * 1024)
+        item = lfs_item("weights.bin", data)
+        self.api.repo_info.return_value = repo_info(item)
+        calls = self.stream_session(
+            {"weights.bin": self.range_response(data, content_range=False)}
+        )
+
+        with self.assertRaisesRegex(ValueError, "Content-Range"):
+            hf.fetch(RANGE_JOB, self.dst)
+
+        self.assertFalse((self.dst / item.rfilename).exists())
+        self.assertTrue(calls)
+        self.assertTrue(all("Range" in kwargs["headers"] for _, _, kwargs in calls))
+
+    def test_lfs_multi_range_checksum_failure_discards_assembled_target(self):
+        expected = b"a" * (2 * 1024 * 1024)
+        received = b"b" * len(expected)
+        item = lfs_item("weights.bin", expected)
+        self.api.repo_info.return_value = repo_info(item)
+        self.stream_session({"weights.bin": self.range_response(received)})
+
+        with self.assertRaisesRegex(ValueError, "LFS 文件与仓库清单不符"):
+            hf.fetch(RANGE_JOB, self.dst)
+
+        self.assertFalse((self.dst / item.rfilename).exists())
 
     def test_lfs_range_resume_requests_and_counts_only_the_suffix(self):
         data = b"abcdefghij"

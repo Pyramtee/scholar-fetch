@@ -13,6 +13,90 @@ from ..errors import ConfigError
 
 Runtime = Literal["hf", "python"]
 
+DEFAULT_CONNECTIONS = 0
+MAX_CONNECTIONS = 16
+DEFAULT_MIN_SPLIT_SIZE = 8 * 1024 * 1024
+DEFAULT_RANGE_RETRIES = 3
+MAX_RANGE_RETRIES = 10
+
+
+def connection_count(value: str | int) -> int:
+    """Parse ``auto`` or an explicit per-file connection count."""
+
+    if isinstance(value, bool):
+        raise argparse.ArgumentTypeError("connections 必须是 auto 或 1..16 的整数")
+    if isinstance(value, int):
+        count = value
+    else:
+        text = str(value).strip().lower()
+        if text in ("auto", "0"):
+            return DEFAULT_CONNECTIONS
+        try:
+            count = int(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError(
+                "connections 必须是 auto 或 1..16 的整数"
+            ) from None
+    if count == DEFAULT_CONNECTIONS:
+        return DEFAULT_CONNECTIONS
+    if not 1 <= count <= MAX_CONNECTIONS:
+        raise argparse.ArgumentTypeError("connections 必须在 1..16 之间，或使用 auto")
+    return count
+
+
+def positive_bytes(value: str | int) -> int:
+    """Parse a positive byte count for range planning."""
+
+    if isinstance(value, bool):
+        raise argparse.ArgumentTypeError("min-split-size 必须是正整数")
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError("min-split-size 必须是正整数") from None
+    if number <= 0:
+        raise argparse.ArgumentTypeError("min-split-size 必须是正整数")
+    return number
+
+
+def range_retries(value: str | int) -> int:
+    """Parse the per-range retry count."""
+
+    if isinstance(value, bool):
+        raise argparse.ArgumentTypeError("range-retries 必须是 0..10 的整数")
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError("range-retries 必须是 0..10 的整数") from None
+    if not 0 <= number <= MAX_RANGE_RETRIES:
+        raise argparse.ArgumentTypeError("range-retries 必须在 0..10 之间")
+    return number
+
+
+def add_range_options(parser: argparse.ArgumentParser) -> None:
+    """Add the shared aria2-style per-file range options."""
+
+    parser.add_argument(
+        "--connections",
+        type=connection_count,
+        default=DEFAULT_CONNECTIONS,
+        metavar="auto|1-16",
+        help="每个文件的 Range 连接数；auto 按文件大小选择，默认 auto",
+    )
+    parser.add_argument(
+        "--min-split-size",
+        type=positive_bytes,
+        default=DEFAULT_MIN_SPLIT_SIZE,
+        metavar="BYTES",
+        help="启用多连接的最小文件大小，默认 8 MiB",
+    )
+    parser.add_argument(
+        "--range-retries",
+        type=range_retries,
+        default=DEFAULT_RANGE_RETRIES,
+        metavar="N",
+        help="每个 Range 的重试次数，默认 3",
+    )
+
 
 @dataclass
 class AdapterSpec(ABC):

@@ -14,10 +14,17 @@ from pathlib import Path
 from typing import Any, Callable, NoReturn
 
 from .adapters import AdapterSpec, get_adapter
+from .adapters.base import (
+    add_range_options,
+    connection_count,
+    positive_bytes,
+    range_retries,
+)
 from .errors import ConfigError
 
 SCHEMA_VERSION = 1
 _JOB_KEYS = {"name", "adapter", "args", "dest", "depends_on"}
+_SCALAR_ARGUMENT_TYPES = (int, float, connection_count, positive_bytes, range_retries)
 
 
 def _text(value: Any, field: str) -> str:
@@ -162,6 +169,7 @@ def _job_parser(adapter: AdapterSpec) -> argparse.ArgumentParser:
     parser.add_argument("--include", action="append")
     parser.add_argument("--exclude", action="append")
     parser.add_argument("--max-workers", dest="workers", type=int, default=4)
+    add_range_options(parser)
     parser.add_argument("--max-files", type=int)
     parser.add_argument("--max-bytes", type=int)
     parser.add_argument("--timeout", type=int)
@@ -189,7 +197,7 @@ def _argument_text(value: Any, action: argparse.Action) -> str:
         raise ValueError(f"参数 {action.dest} 必须是 JSON 标量")
     if isinstance(value, str):
         return value
-    if action.type in (int, float):
+    if action.type in _SCALAR_ARGUMENT_TYPES:
         return str(value)
     raise ValueError(f"参数 {action.dest} 必须是字符串")
 

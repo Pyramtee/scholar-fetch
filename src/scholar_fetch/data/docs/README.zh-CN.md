@@ -14,6 +14,7 @@
 - 不修改宿主代理设置、`hosts`、证书库或全局 SSH 配置。
 - Hugging Face 模型、数据集和 Space；支持多文件、目录、筛选、固定 commit 以及 Git/LFS 完整性校验。
 - Google Cloud Storage 对象和递归前缀；支持固定 generation、Range 续传和 CRC32C 校验。
+- 为 HF LFS 对象和 GCS 对象提供 aria2 风格的多连接 Range 下载。
 - `--dry-run`、`--json` 和 `--debug` 诊断。
 - 本地 SHA-256 清单与离线 `verify`。
 - 由 `scholar-fetch runtime` 管理、按锁文件固定版本的可复现 HF runtime。
@@ -177,6 +178,28 @@ scholar-fetch gcs download gs://gcp-public-data--gnomad/intervals/ \
 
 同时接受 `gs://bucket/object` 和无签名的 `https://storage.googleapis.com/bucket/object` URL。GCS 请求使用 `www.googleapis.com` 上的 Google JSON API；单个对象支持 `--generation`，并自动校验 CRC32C。目录下载必须显式使用 `--recursive`。详见 [GCS 下载](docs/GCS.md)。
 
+## 多连接下载
+
+HF LFS 对象和 GCS 对象支持 aria2 风格的按文件 Range 下载：
+
+```bash
+scholar-fetch hf download org/repo weights.safetensors \
+  --connections 16 --min-split-size 8388608 --range-retries 3 \
+  --local-dir ./data
+```
+
+`--connections auto|1..16` 默认为 `auto`；`--min-split-size` 默认为 8 MiB，
+`--range-retries` 默认为 3（接受 `0..10`）。普通 HF Git blob、小文件和
+`--connections 1` 使用单连接。如果服务器忽略 Range 请求，下载器会回退到单连接。
+中断后，Range 控制文件和分片会保留在任务暂存目录的 `.cache/ranges/` 中用于续传；
+`--dry-run --json` 可预览 Range 计划，但不会创建这些文件。组装后仍须通过最终
+HF LFS SHA-256、GCS CRC32C/generation 或外部 `--sha256` 校验才会发布。
+
+相同选项也适用于 `hf plan`/`gcs plan`、`apply` 和批处理任务 `args`。实测在
+**16 个连接时最快（约 29.1–30.4 MB/s）**；32 个连接更慢，且超出 CLI 支持范围。
+参数、续传规则、计划/批处理示例和完整基准见
+[多连接下载](docs/MULTI_CONNECTION_ZH.md)。
+
 ## 校验、重试和原子发布
 
 ```bash
@@ -262,6 +285,7 @@ my_source = 'my_package.adapter:MyAdapterSpec'
 - [快速开始](docs/QUICKSTART_ZH.md)
 - [校园认证](docs/CAMPUS.md)
 - [支持的数据源](docs/SUPPORTED_SOURCES.md)
+- [多连接下载](docs/MULTI_CONNECTION_ZH.md)
 - [下载计划与批处理](docs/PLANS_ZH.md)
 - [缓存与任务状态](docs/STATE_ZH.md)
 - [发布与产物验证](docs/RELEASING.md)

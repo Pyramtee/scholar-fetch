@@ -118,7 +118,10 @@ to the plaintext credential file.
 
 Each `args` object contains the same fields as the corresponding argparse
 namespace, such as `repo`, `files`, `revision`, `recursive`, `include`,
-`allow_login`, or `atomic`. `dest` is the output directory for that job.
+`allow_login`, `atomic`, `connections`, `min_split_size`, or `range_retries`.
+`dest` is the output directory for that job. See
+[Multi-connection downloads](MULTI_CONNECTION.md) for Range planning and resume
+semantics.
 
 ```bash
 scholar-fetch batch ./jobs.json --dry-run --json

@@ -14,6 +14,7 @@ See [Supported sources](docs/SUPPORTED_SOURCES.md) for the current ScholarTool v
 - No changes to host proxy settings, `hosts`, certificate stores, or global SSH configuration.
 - Hugging Face models, datasets, and Spaces; multiple files, directories, filters, commit pinning, and Git/LFS integrity checks.
 - Google Cloud Storage objects and recursive prefixes; generation pinning, Range resume, and CRC32C verification.
+- Aria2-style multi-connection Range downloads for HF LFS objects and GCS objects.
 - `--dry-run`, `--json`, and `--debug` diagnostics.
 - Local SHA-256 manifests and offline `verify`.
 - Reproducible, lockfile-pinned Hugging Face runtime managed by `scholar-fetch runtime`.
@@ -171,6 +172,32 @@ scholar-fetch gcs download gs://gcp-public-data--gnomad/intervals/ \
 
 Both `gs://bucket/object` and unsigned `https://storage.googleapis.com/bucket/object` URLs are accepted. GCS requests use the Google JSON API at `www.googleapis.com`, support `--generation` for a single object, and automatically verify CRC32C. Directory downloads require explicit `--recursive`. See [GCS downloads](docs/GCS.md).
 
+## Multi-connection downloads
+
+HF LFS objects and GCS objects support aria2-style per-file Range downloads:
+
+```bash
+scholar-fetch hf download org/repo weights.safetensors \
+  --connections 16 --min-split-size 8388608 --range-retries 3 \
+  --local-dir ./data
+```
+
+`--connections auto|1..16` defaults to `auto`; `--min-split-size` defaults to
+8 MiB, and `--range-retries` defaults to 3 (`0..10`). Ordinary HF Git blobs,
+small files, and `--connections 1` use a single stream. If a server ignores
+Range requests, the downloader falls back to one connection. Interrupted
+transfers retain Range control files and parts under the task staging directory's
+`.cache/ranges/` for resume; `--dry-run --json` previews Range plans without
+creating them.
+Assembly still requires the final HF LFS SHA-256, GCS CRC32C/generation, or
+external `--sha256` check before publication.
+
+The same options work with `hf plan`/`gcs plan`, `apply`, and batch job `args`.
+The measured benchmark peaked at **16 connections (~29.1–30.4 MB/s)**; 32 was
+slower and is outside the supported CLI range. See
+[Multi-connection downloads](docs/MULTI_CONNECTION.md) for options, resume rules,
+plan/batch examples, and the full benchmark.
+
 ## Verification, retries, and atomic publication
 
 ```bash
@@ -256,6 +283,7 @@ Plugins run with the privileges of the `scholar-fetch` process, so install only 
 - [Quickstart](docs/QUICKSTART_EN.md)
 - [Campus authentication](docs/CAMPUS_EN.md)
 - [Supported sources](docs/SUPPORTED_SOURCES.md)
+- [Multi-connection downloads](docs/MULTI_CONNECTION.md)
 - [Download plans and batches](docs/PLANS.md)
 - [Cache and job state](docs/STATE.md)
 - [Releasing and artifact verification](docs/RELEASING.md)

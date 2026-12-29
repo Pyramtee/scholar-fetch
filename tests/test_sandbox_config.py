@@ -93,6 +93,8 @@ class SandboxConfigTests(unittest.TestCase):
         self.assertIn('str(PROBE), "/probe.py"', source)
         self.assertIn('str(PROFILE), "/profile.json"', source)
         self.assertIn('"/adapter-root"', source)
+        self.assertIn("RANGE_DOWNLOAD", source)
+        self.assertIn('"/range_download.py"', source)
         self.assertIn("SCHOLAR_FETCH_ADAPTER_MODULE", PROBE.read_text())
 
     def test_bootstrap_runs_package_module_with_relative_imports(self):

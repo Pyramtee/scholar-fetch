@@ -219,6 +219,27 @@ class CliTests(unittest.TestCase):
                 ["Job cleanup: dry-run", "/cache/stale"],
             ),
             (
+                ["hf", "download", "org/repo", "--dry-run"],
+                {
+                    "dry_run": True,
+                    "repo": "org/repo",
+                    "commit": "a" * 40,
+                    "files": [{"path": "weights.bin", "size": 4096}],
+                    "range_plans": [
+                        {
+                            "path": "weights.bin",
+                            "size": 4096,
+                            "range_count": 2,
+                            "ranges": [
+                                {"start": 0, "end": 2047},
+                                {"start": 2048, "end": 4095},
+                            ],
+                        }
+                    ],
+                },
+                ["Range 计划 weights.bin 连接 2 范围 2", "0 - 2047", "2048 - 4095"],
+            ),
+            (
                 ["batch", "jobs.json", "--validate"],
                 {
                     "validated": True,
@@ -383,6 +404,9 @@ class CliTests(unittest.TestCase):
                     job_args = {
                         "repo": "org/repo",
                         "revision": "main",
+                        "connections": "auto",
+                        "min_split_size": 1024,
+                        "range_retries": 0,
                         "allow_login": True,
                     }
                     if job_dry_run:
@@ -414,17 +438,63 @@ class CliTests(unittest.TestCase):
                     self.assertIs(data["dry_run"], batch_dry_run)
                     executed_job = execute.call_args.args[1]
                     self.assertIs(executed_job["dry_run"], batch_dry_run or job_dry_run)
+                    self.assertEqual(executed_job["connections"], 0)
+                    self.assertEqual(executed_job["min_split_size"], 1024)
+                    self.assertEqual(executed_job["range_retries"], 0)
                     self.assertIs(execute.call_args.kwargs["allow_login"], allow_login)
 
     def test_typed_errors_map_to_stable_codes(self):
         self.assertEqual(_error_code(ChecksumMismatch("bad")), "checksum_mismatch")
         self.assertEqual(_error_code(OutputConflict("exists")), "output_conflict")
 
-    def test_download_help_documents_explicit_login(self):
+    def test_download_help_documents_explicit_login_and_range_options(self):
         result = self.run_cli("hf", "download", "--help")
         self.assertEqual(result.returncode, 0)
         self.assertIn("--allow-login", result.stdout)
         self.assertIn("--no-login", result.stdout)
+        self.assertIn("--connections", result.stdout)
+        self.assertIn("--min-split-size", result.stdout)
+        self.assertIn("--range-retries", result.stdout)
+
+    def test_download_and_plan_parse_range_options_separately_from_workers(self):
+        for action in ("download", "plan"):
+            with self.subTest(action=action):
+                arguments = [
+                    "hf",
+                    action,
+                    "org/repo",
+                    "--connections",
+                    "4",
+                    "--min-split-size",
+                    "1024",
+                    "--range-retries",
+                    "0",
+                    "--max-workers",
+                    "2",
+                ]
+                if action == "plan":
+                    arguments.extend(("--output", "plan.json"))
+                args = cli.parser().parse_args(arguments)
+                self.assertEqual(args.connections, 4)
+                self.assertEqual(args.min_split_size, 1024)
+                self.assertEqual(args.range_retries, 0)
+                self.assertEqual(args.workers, 2)
+
+    def test_multi_connection_guides_are_available_without_config(self):
+        for page in ("multi-connection", "multi-connection-zh"):
+            with self.subTest(page=page):
+                with (
+                    patch.object(
+                        cli,
+                        "load_config",
+                        side_effect=AssertionError("guide read config"),
+                    ),
+                    patch.object(cli.guides, "guide", return_value="guide") as guide,
+                ):
+                    code, stdout, stderr = self.invoke_main("docs", page)
+                self.assertEqual(code, 0, stderr)
+                self.assertEqual(stdout, "guide\n")
+                guide.assert_called_once_with(page)
 
 
 if __name__ == "__main__":

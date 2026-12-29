@@ -161,6 +161,19 @@ def test_validate_batch_rejects_invalid_choices(tmp_path: Path):
 
 
 @pytest.mark.parametrize(
+    ("args", "field"),
+    [
+        ({"repo": "org/repo", "connections": 17}, "connections"),
+        ({"repo": "org/repo", "min_split_size": 0}, "min-split-size"),
+        ({"repo": "org/repo", "range_retries": 11}, "range-retries"),
+    ],
+)
+def test_validate_batch_rejects_invalid_range_options(tmp_path: Path, args, field):
+    with pytest.raises(ValueError, match=field):
+        validate_batch([validation_job(tmp_path, args)])
+
+
+@pytest.mark.parametrize(
     ("adapter", "field"),
     [("hf", "repo"), ("gcs", "uri")],
 )
@@ -175,6 +188,9 @@ def test_validate_batch_accepts_cli_equivalent_scalar_and_list_values(tmp_path: 
         "repo_type": "dataset",
         "files": ["weights/"],
         "workers": 2,
+        "connections": 0,
+        "min_split_size": 8388608,
+        "range_retries": 0,
         "max_files": 10,
         "max_bytes": 1024,
         "timeout": 30,

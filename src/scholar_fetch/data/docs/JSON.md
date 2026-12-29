@@ -17,7 +17,7 @@
 }
 ```
 
-下载结果额外包含 `files`、`commit` 或 `generation`、`manifest`，以及可选的 `reused`、`download_bytes`、`transfer_seconds` 和 `atomic`。外部 Adapter 使用通用来源字段与文件摘要，不要求 HF/GCS 专属字段。
+下载结果额外包含 `files`、`commit` 或 `generation`、`manifest`，以及可选的 `reused`、`download_bytes`、`transfer_seconds` 和 `atomic`。多连接下载还会返回 `range_count`、`connections_used`、`resumed_bytes` 和 `retries`；dry-run 可包含 `range_plans`。外部 Adapter 使用通用来源字段与文件摘要，不要求 HF/GCS 专属字段。
 
 ## 错误
 

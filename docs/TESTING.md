@@ -45,6 +45,18 @@ implementation-detail duplication.
 - Range resume and ignored Range behavior;
 - plan destination symlink rejection without resolving the link away.
 
+### Multi-connection Range downloads
+
+- auto and explicit connection planning around the minimum split size;
+- 1 MiB-aligned ranges and exact final-range sizing;
+- partial-range resume from persisted control files;
+- per-range retry with partial data preserved;
+- non-206 responses falling back to single-stream downloads;
+- corrupt or oversized parts being discarded safely;
+- atomic assembly, final digest verification, and control-file cleanup;
+- progress accounting for resumed versus newly downloaded bytes;
+- dry-run range plans without writing control files.
+
 ### Publication and recovery
 
 Simulate failures at each journal state and verify:

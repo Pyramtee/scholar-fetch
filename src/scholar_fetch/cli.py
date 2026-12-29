@@ -18,6 +18,7 @@ from typing import Any, NoReturn
 from . import __version__
 from . import auth, gcs_adapter, guides, output
 from .adapters import get_adapter, list_adapters
+from .adapters.base import add_range_options
 from .campus import get_provider, list_providers
 from .channel import Channel, sanitized
 from .config import (
@@ -219,6 +220,7 @@ def parser() -> argparse.ArgumentParser:
             "--exclude", action="append", help="可重复，通配符请加引号"
         )
         command.add_argument("--max-workers", dest="workers", type=int, default=4)
+        add_range_options(command)
         command.add_argument("--max-files", type=int, help="允许的最大文件数")
         command.add_argument("--max-bytes", type=int, help="允许的最大总字节数")
         command.add_argument("--timeout", type=int, help="单次 HTTP 超时秒数")
@@ -455,6 +457,8 @@ def run(args: argparse.Namespace) -> Any:
         "quickstart-en",
         "quickstart-zh",
         "supported-sources",
+        "multi-connection",
+        "multi-connection-zh",
         "state",
         "state-zh",
         "plans",
@@ -639,13 +643,13 @@ def run(args: argparse.Namespace) -> Any:
     profile, profile_reference = _profile(config, args.profile)
     config["profile_reference"] = profile_reference
     if args.cmd == "batch":
-        from .batch import load_jobs, run_batch
+        from .batch import _parse_adapter_args, load_jobs, run_batch
 
         def run_batch_job(
             item: dict[str, Any], dry_run: bool = False
         ) -> dict[str, Any]:
             item_adapter = get_adapter(item["adapter"])
-            namespace = argparse.Namespace(**item["args"])
+            namespace = _parse_adapter_args(item_adapter, item["args"])
             item_job = item_adapter.build_job(namespace)
             item_job["dry_run"] = bool(dry_run or item_job.get("dry_run", False))
             item_job["quiet"] = config["quiet"]
@@ -773,7 +777,10 @@ def run(args: argparse.Namespace) -> Any:
         )
         job["local_dir"] = str(Path(os.path.abspath(destination or Path("."))))
         path = save_plan(adapter.name, job, preview, args.output)
-        return {**result, "plan": str(path), "files": len(preview["files"])}
+        plan_result = {**result, "plan": str(path), "files": len(preview["files"])}
+        if "range_plans" in preview:
+            plan_result["range_plans"] = preview["range_plans"]
+        return plan_result
 
     if destination is not None and job is not None and not job["dry_run"]:
         output.preflight_destination(destination)
@@ -866,6 +873,21 @@ def _human_bytes(value: int) -> str:
     return f"{value} B"
 
 
+def _print_range_plans(data: dict[str, Any]) -> None:
+    for plan in data.get("range_plans", []):
+        connections = plan.get("connections", plan.get("range_count", 1))
+        print(
+            "Range 计划",
+            plan["path"],
+            "连接",
+            connections,
+            "范围",
+            plan.get("range_count", len(plan.get("ranges", []))),
+        )
+        for byte_range in plan.get("ranges", []):
+            print(" ", byte_range["start"], "-", byte_range["end"])
+
+
 def _print_download(adapter: Any, data: dict[str, Any], quiet: bool = False) -> None:
     if quiet:
         return
@@ -884,6 +906,7 @@ def _print_download(adapter: Any, data: dict[str, Any], quiet: bool = False) -> 
             "generation=" + item["generation"] if "generation" in item else "",
             item.get("sha256", item.get("crc32c", "")),
         )
+    _print_range_plans(data)
     if data.get("transfer_seconds"):
         print(
             "传输 {:.2f} 秒，平均 {:.2f} MB/s".format(
@@ -963,6 +986,9 @@ def _print_text_result(args: argparse.Namespace, data: dict[str, Any]) -> None:
             print("Batch:", data["status"], "(dry-run)" if data["dry_run"] else "")
             for job in data["jobs"]:
                 print(" ", job["name"], job["status"], job.get("error", ""))
+                result = job.get("result")
+                if isinstance(result, dict):
+                    _print_range_plans(result)
     else:
         for key, value in data.items():
             # run() returns explicitly requested local results, never credential values.
@@ -1024,6 +1050,7 @@ def main() -> int:
             print(data)
         elif args.cmd in list_adapters() and args.action == "plan":
             print("计划", data["plan"], "文件", data["files"])
+            _print_range_plans(data)
         else:
             _print_text_result(args, data)
         if (

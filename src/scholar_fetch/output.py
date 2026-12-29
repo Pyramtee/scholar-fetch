@@ -89,10 +89,39 @@ def destination(root, name):
 
 
 def validate_job(job):
+    from .adapters.base import (
+        DEFAULT_CONNECTIONS,
+        DEFAULT_MIN_SPLIT_SIZE,
+        DEFAULT_RANGE_RETRIES,
+        MAX_CONNECTIONS,
+        MAX_RANGE_RETRIES,
+    )
+
     if job["sha256"] is not None and not re.fullmatch("[0-9a-f]{64}", job["sha256"]):
         raise ValueError("请提供 64 位十六进制 SHA-256")
     if job["workers"] < 1:
         raise ValueError("--max-workers 需为正数")
+    connections = job.get("connections", DEFAULT_CONNECTIONS)
+    if (
+        isinstance(connections, bool)
+        or not isinstance(connections, int)
+        or not 0 <= connections <= MAX_CONNECTIONS
+    ):
+        raise ValueError("--connections 需为 auto 或 0..16 的整数")
+    min_split_size = job.get("min_split_size", DEFAULT_MIN_SPLIT_SIZE)
+    if (
+        isinstance(min_split_size, bool)
+        or not isinstance(min_split_size, int)
+        or min_split_size < 1
+    ):
+        raise ValueError("--min-split-size 需为正整数")
+    range_retry_count = job.get("range_retries", DEFAULT_RANGE_RETRIES)
+    if (
+        isinstance(range_retry_count, bool)
+        or not isinstance(range_retry_count, int)
+        or not 0 <= range_retry_count <= MAX_RANGE_RETRIES
+    ):
+        raise ValueError("--range-retries 需为 0..10 的整数")
     if "atomic" in job and not isinstance(job["atomic"], bool):
         raise ValueError("atomic 需为布尔值")
     for key in ("max_files", "max_bytes"):
@@ -1446,6 +1475,9 @@ def transfer(channel, job, output):
         if k
         not in (
             "workers",
+            "connections",
+            "min_split_size",
+            "range_retries",
             "dry_run",
             "sha256",
             "atomic",

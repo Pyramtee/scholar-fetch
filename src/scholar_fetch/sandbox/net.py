@@ -27,6 +27,7 @@ PROBE = APP / "sandbox" / "probe.py"
 BOOTSTRAP = APP / "sandbox" / "bootstrap.py"
 PORTAL_PROBE = APP / "sandbox" / "portal_probe.py"
 PROGRESS = APP / "sandbox" / "progress.py"
+RANGE_DOWNLOAD = APP / "sandbox" / "range_download.py"
 PROFILE = DIR / "profile.json"
 DEFAULT_MAX_LOG_BYTES = 16 * 1024 * 1024
 MAX_LOG_BYTES = site_config.get("max_log_bytes", DEFAULT_MAX_LOG_BYTES)
@@ -612,6 +613,9 @@ def inside():
             "--ro-bind",
             str(PROGRESS),
             "/progress.py",
+            "--ro-bind",
+            str(RANGE_DOWNLOAD),
+            "/range_download.py",
         ]
         adapter_mount = request_config.get("adapter_mount_path")
         adapter_top_level = request_config.get("adapter_top_level")

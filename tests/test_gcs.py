@@ -1,7 +1,11 @@
 """Exercise the actual GCS selection, CRC32C, resume and sandbox boundaries offline."""
 
+import argparse
+import base64
 import io
 import json
+import runpy
+import shutil
 import subprocess as sp
 import sys
 import tempfile
@@ -14,8 +18,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 from scholar_fetch import channel, output
 from scholar_fetch import gcs_adapter as gcs
+from scholar_fetch.adapters.gcs import GCS_SPEC
 
 SAMPLE = b"123456789"
+MIB = 1024 * 1024
 META = {
     "name": "input/file.bin",
     "generation": "123",
@@ -31,6 +37,9 @@ JOB = {
     "include": None,
     "exclude": None,
     "workers": 2,
+    "connections": 0,
+    "min_split_size": 8 * 1024 * 1024,
+    "range_retries": 3,
     "dry_run": False,
     "sha256": None,
 }
@@ -60,6 +69,65 @@ def fake_storage(
         yield response
 
     api.get = request
+    return api
+
+
+def range_payload(size):
+    pattern = bytes(range(251))
+    return (pattern * ((size + len(pattern) - 1) // len(pattern)))[:size]
+
+
+def range_meta(name, data):
+    update = gcs.crc32c_function()
+    crc = update(0xFFFFFFFF, data, len(data)) ^ 0xFFFFFFFF
+    return {
+        "name": name,
+        "generation": "123",
+        "size": str(len(data)),
+        "crc32c": base64.b64encode(crc.to_bytes(4, "big")).decode(),
+    }
+
+
+def range_storage(
+    data,
+    meta,
+    received,
+    *,
+    ignore_range=False,
+    bad_content_range=False,
+    corrupt=False,
+    generation=None,
+):
+    api = gcs.Storage("www.googleapis.com", 10, None)
+    api.metadata = Mock(return_value=meta)
+
+    @contextmanager
+    def request(path, query, offset=None, end=None):
+        received.append((path, query, offset, end))
+        if end is None or ignore_range:
+            status, body, content_range = 200, data, None
+        else:
+            status = 206
+            body = data[offset : end + 1]
+            content_range = f"bytes {offset}-{end}/{len(data)}"
+            if bad_content_range:
+                content_range = f"bytes 0-0/{len(data)}"
+            if corrupt:
+                body = bytes([body[0] ^ 0xFF]) + body[1:]
+        response = io.BytesIO(body)
+        response.status = status
+
+        def getheader(key, default=None):
+            if key == "Content-Range":
+                return content_range
+            if key == "X-Goog-Generation" and generation is not None:
+                return generation
+            return default
+
+        response.getheader = getheader
+        yield response
+
+    api.get = Mock(side_effect=request)
     return api
 
 
@@ -100,6 +168,23 @@ class TestGcs(unittest.TestCase):
             with self.assertRaises(ValueError):
                 output.validate_job({**JOB, **fields})
 
+    def test_build_job_range_options(self):
+        defaults = GCS_SPEC.build_job(argparse.Namespace(uri="gs://sample/file.bin"))
+        self.assertEqual(defaults["connections"], 0)
+        self.assertEqual(defaults["min_split_size"], 8 * 1024 * 1024)
+        self.assertEqual(defaults["range_retries"], 3)
+        configured = GCS_SPEC.build_job(
+            argparse.Namespace(
+                uri="gs://sample/file.bin",
+                connections=4,
+                min_split_size=1024,
+                range_retries=1,
+            )
+        )
+        self.assertEqual(configured["connections"], 4)
+        self.assertEqual(configured["min_split_size"], 1024)
+        self.assertEqual(configured["range_retries"], 1)
+
     def test_dry_run(self):
         api = fake_storage()
         api.get = Mock(side_effect=AssertionError("no media on dry run"))
@@ -108,6 +193,170 @@ class TestGcs(unittest.TestCase):
         self.assertIn("input%2Ffile.bin", api.metadata.call_args.args[0])
         with self.assertRaises(ValueError):
             list(api.plan({**JOB, "generation": "456"}))
+
+    def test_multi_range_dry_run_has_plans_without_creating_destination(self):
+        data = range_payload(3 * MIB + 17)
+        meta = range_meta("input/file.bin", data)
+        received = []
+        api = range_storage(data, meta, received)
+        dest = self.root / "preview"
+        result = gcs.fetch(
+            {
+                **JOB,
+                "connections": 2,
+                "min_split_size": MIB,
+                "dry_run": True,
+            },
+            api,
+            dest,
+        )
+        self.assertEqual(
+            result["range_plans"],
+            [
+                {
+                    "path": "file.bin",
+                    "size": len(data),
+                    "connections": 2,
+                    "range_count": 2,
+                    "ranges": [
+                        {"start": 0, "end": 2 * MIB - 1},
+                        {"start": 2 * MIB, "end": len(data) - 1},
+                    ],
+                }
+            ],
+        )
+        api.get.assert_not_called()
+        self.assertFalse(dest.exists())
+        for key in ("range_count", "connections_used", "resumed_bytes", "retries"):
+            self.assertNotIn(key, result)
+
+    def test_multi_range_download_verifies_and_cleans_control_files(self):
+        data = range_payload(3 * MIB + 17)
+        meta = range_meta("input/file.bin", data)
+        received = []
+        api = range_storage(data, meta, received)
+        result = gcs.fetch(
+            {**JOB, "connections": 2, "min_split_size": MIB}, api, self.root
+        )
+        self.assertEqual((self.root / "file.bin").read_bytes(), data)
+        self.assertEqual(result["download_bytes"], len(data))
+        self.assertEqual(result["range_count"], 2)
+        self.assertEqual(result["connections_used"], 2)
+        self.assertEqual(result["resumed_bytes"], 0)
+        self.assertEqual(result["retries"], 0)
+        requests = [call for call in received if call[3] is not None]
+        self.assertEqual(
+            sorted((call[2], call[3]) for call in requests),
+            [(0, 2 * MIB - 1), (2 * MIB, len(data) - 1)],
+        )
+        self.assertTrue(all(call[1]["generation"] == "123" for call in requests))
+        self.assertEqual(list((self.root / ".cache/ranges").rglob("*")), [])
+        self.assertEqual(list((self.root / ".cache/gcs").glob("*.part")), [])
+
+    def test_fetch_aggregates_range_metrics_across_files(self):
+        first = range_payload(3 * MIB + 17)
+        second = range_payload(5 * MIB + 17)
+        api = gcs.Storage("www.googleapis.com", 10, None)
+        api.metadata = Mock(
+            return_value={
+                "items": [
+                    range_meta("input/first.bin", first),
+                    range_meta("input/second.bin", second),
+                ]
+            }
+        )
+        api.get = Mock(side_effect=AssertionError("unexpected media request"))
+
+        def fake_download(plan, fetch_chunks, target, control_path, **kwargs):
+            data = first if plan["total"] == len(first) else second
+            Path(target).write_bytes(data)
+            if data is first:
+                return {
+                    "download_bytes": len(data),
+                    "range_count": plan["range_count"],
+                    "connections_used": 2,
+                    "resumed_bytes": 7,
+                    "retries": 1,
+                }
+            return {
+                "download_bytes": len(data),
+                "range_count": plan["range_count"],
+                "connections_used": 3,
+                "resumed_bytes": 11,
+                "retries": 2,
+            }
+
+        with patch.object(gcs, "download_ranges", side_effect=fake_download):
+            result = gcs.fetch(
+                {
+                    **JOB,
+                    "recursive": True,
+                    "object": "input/",
+                    "connections": 3,
+                    "min_split_size": MIB,
+                },
+                api,
+                self.root,
+            )
+        self.assertEqual((self.root / "first.bin").read_bytes(), first)
+        self.assertEqual((self.root / "second.bin").read_bytes(), second)
+        self.assertEqual(result["download_bytes"], len(first) + len(second))
+        self.assertEqual(result["range_count"], 5)
+        self.assertEqual(result["connections_used"], 3)
+        self.assertEqual(result["resumed_bytes"], 18)
+        self.assertEqual(result["retries"], 3)
+        api.get.assert_not_called()
+
+    def test_multi_range_falls_back_to_single_stream(self):
+        data = range_payload(3 * MIB + 17)
+        meta = range_meta("input/file.bin", data)
+        received = []
+        api = range_storage(data, meta, received, ignore_range=True)
+        result = gcs.fetch(
+            {**JOB, "connections": 2, "min_split_size": MIB}, api, self.root
+        )
+        self.assertEqual((self.root / "file.bin").read_bytes(), data)
+        self.assertEqual(result["download_bytes"], len(data))
+        self.assertEqual(result["range_count"], 2)
+        self.assertEqual(result["connections_used"], 1)
+        self.assertEqual(result["resumed_bytes"], 0)
+        self.assertEqual(result["retries"], 0)
+        self.assertTrue(any(call[3] is not None for call in received))
+        self.assertEqual(len([call for call in received if call[3] is None]), 1)
+        self.assertEqual(list((self.root / ".cache/ranges").rglob("*")), [])
+
+    def test_multi_range_rejects_bad_content_range_without_fallback(self):
+        data = range_payload(3 * MIB + 17)
+        meta = range_meta("input/file.bin", data)
+        received = []
+        api = range_storage(data, meta, received, bad_content_range=True)
+        with self.assertRaisesRegex(ValueError, "Content-Range"):
+            gcs.fetch({**JOB, "connections": 2, "min_split_size": MIB}, api, self.root)
+        self.assertFalse((self.root / "file.bin").exists())
+        self.assertTrue(received)
+        self.assertTrue(all(call[3] is not None for call in received))
+
+    def test_multi_range_rejects_generation_mismatch_without_fallback(self):
+        data = range_payload(3 * MIB + 17)
+        meta = range_meta("input/file.bin", data)
+        received = []
+        api = range_storage(data, meta, received, generation="999")
+        with self.assertRaisesRegex(ValueError, "generation"):
+            gcs.fetch({**JOB, "connections": 2, "min_split_size": MIB}, api, self.root)
+        self.assertFalse((self.root / "file.bin").exists())
+        self.assertTrue(received)
+        self.assertTrue(all(call[3] is not None for call in received))
+
+    def test_multi_range_crc_failure_discards_assembled_target(self):
+        data = range_payload(3 * MIB + 17)
+        meta = range_meta("input/file.bin", data)
+        received = []
+        api = range_storage(data, meta, received, corrupt=True)
+        with self.assertRaisesRegex(ValueError, "CRC32C"):
+            gcs.fetch({**JOB, "connections": 2, "min_split_size": MIB}, api, self.root)
+        self.assertFalse((self.root / "file.bin").exists())
+        self.assertEqual(list((self.root / ".cache/gcs").glob("*.part")), [])
+        self.assertTrue(list((self.root / ".cache/ranges").rglob("*.json")))
 
     def test_paged_listing_and_filter(self):
         api = fake_storage()
@@ -264,6 +513,10 @@ class TestGcs(unittest.TestCase):
         self.assertEqual(requests[0][1], {"alt": "media", "generation": "123"})
         self.assertEqual(requests[0][2], 4)
         self.assertEqual(result["download_bytes"], 5)
+        self.assertEqual(result["range_count"], 0)
+        self.assertEqual(result["connections_used"], 0)
+        self.assertEqual(result["resumed_bytes"], 0)
+        self.assertEqual(result["retries"], 0)
         self.assertEqual((self.root / "file.bin").read_bytes(), SAMPLE)
         self.assertNotEqual(
             self.part,
@@ -321,6 +574,31 @@ class TestGcs(unittest.TestCase):
                     "Authorization",
                     conn.return_value.request.call_args.kwargs["headers"],
                 )
+
+    def test_direct_adapter_import_loads_range_engine(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            adapter = directory / "adapter.py"
+            shutil.copyfile(ROOT / "src/scholar_fetch/gcs_adapter.py", adapter)
+            for name in ("progress.py", "range_download.py"):
+                shutil.copyfile(
+                    ROOT / "src/scholar_fetch/sandbox" / name, directory / name
+                )
+            self.addCleanup(sys.modules.pop, "_scholar_fetch_range_download", None)
+            module = runpy.run_path(str(adapter), run_name="gcs_direct_test")
+            self.assertEqual(module["DEFAULT_CONNECTIONS"], 0)
+            self.assertEqual(module["build_range_plan"](1, 0, 1)["range_count"], 1)
+
+    def test_storage_sends_bounded_range_header(self):
+        with patch("http.client.HTTPSConnection") as conn:
+            response = conn.return_value.getresponse.return_value.__enter__.return_value
+            response.status = 206
+            api = gcs.Storage("www.googleapis.com", 60, None)
+            with api.get("/x", {"alt": "media"}, 0, 9):
+                pass
+            headers = conn.return_value.request.call_args.kwargs["headers"]
+            self.assertEqual(headers["Range"], "bytes=0-9")
+            self.assertEqual(headers["Accept-Encoding"], "gzip")
 
     def test_service_isolation(self):
         profile = json.loads((ROOT / "src/scholar_fetch/profiles/v2.json").read_text())
