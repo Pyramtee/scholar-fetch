@@ -8,6 +8,7 @@ import io
 import json
 import ssl
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -118,6 +119,35 @@ def activation(
     if targets is None:
         targets = {host: "8.8.8.8" for host in profile["domains"]}
     return {"targets": targets, "trust": trust}
+
+
+def test_check_auth_endpoint_uses_campus_sni_and_scholartool_trust(
+    client: Channel,
+    monkeypatch: pytest.MonkeyPatch,
+    profile: dict[str, Any],
+) -> None:
+    client.selected = activation(profile)
+    connection = object()
+    tls = SimpleNamespace(version=lambda: "TLSv1.2")
+    context = Mock()
+    context.wrap_socket.return_value = nullcontext(tls)
+    connect = Mock(return_value=nullcontext(connection))
+    monkeypatch.setattr(channel_module.socket, "create_connection", connect)
+    monkeypatch.setattr(
+        channel_module.ssl, "create_default_context", Mock(return_value=context)
+    )
+
+    assert client.check_auth_endpoint("xsrz.fudan.edu.cn") is True
+
+    connect.assert_called_once_with(("8.8.8.8", 443), timeout=10)
+    context.wrap_socket.assert_called_once_with(
+        connection, server_hostname="xsrz.fudan.edu.cn"
+    )
+    context.load_verify_locations.assert_called_once_with(cadata=CERT_PEM)
+    assert context.minimum_version == ssl.TLSVersion.TLSv1_2
+
+    context.wrap_socket.side_effect = ssl.SSLCertVerificationError(1, "bad certificate")
+    assert client.check_auth_endpoint("xsrz.fudan.edu.cn") is False
 
 
 def test_progress_view_renders_units_caps_percent_and_closes_once(

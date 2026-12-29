@@ -477,6 +477,8 @@ class OutputTransactionTests(unittest.TestCase):
 
         self.assertTrue(second["reused"])
         self.assertEqual(second["manifest"], str(state / "manifest.json"))
+        self.assertEqual(second["download_bytes"], 0)
+        self.assertEqual(second["transfer_seconds"], 0)
         self.assertEqual(channel.download.call_count, 1)
         self.assertFalse((state / "publish-journal.json").exists())
 

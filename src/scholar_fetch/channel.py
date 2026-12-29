@@ -269,36 +269,26 @@ class Channel:
             ) from exc
 
     def check_auth_endpoint(self, hostname: str) -> bool:
-        """Verify that the intercepted endpoint is the expected campus identity page."""
+        """Verify the campus identity certificate through the active interception."""
 
         if not self.selected:
             raise RuntimeError("通道尚未激活")
         address = self.selected["targets"][self.host]
         system_ca = self.config.get("ca_bundle") or "/etc/ssl/certs/ca-certificates.crt"
-        probe = sp.run(
-            [
-                "/usr/bin/openssl",
-                "s_client",
-                "-brief",
-                "-connect",
-                f"{address}:443",
-                "-servername",
-                self.host,
-                "-verify_hostname",
-                hostname,
-                "-verify_return_error",
-                "-CAfile",
-                system_ca,
-                "-no_CApath",
-                "-no_CAstore",
-            ],
-            env=self.env,
-            stdin=sp.DEVNULL,
-            capture_output=True,
-            check=False,
-            timeout=12,
+        context = ssl.create_default_context(cafile=system_ca)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_verify_locations(
+            cadata=base64.b64decode(self.selected["trust"]).decode("ascii")
         )
-        return probe.returncode == 0 and b"Verification: OK" in probe.stderr
+        try:
+            with (
+                socket.create_connection((address, 443), timeout=10) as connection,
+                context.wrap_socket(connection, server_hostname=hostname) as tls,
+            ):
+                self.trace(f"campus endpoint {hostname} {tls.version()}")
+                return True
+        except (OSError, ssl.SSLError):
+            return False
 
     def detect_portal(self) -> dict[str, Any]:
         """Probe the intercepted endpoint for a campus portal without submitting data."""
