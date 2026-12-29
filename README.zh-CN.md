@@ -240,7 +240,7 @@ ruff check src tests
 mypy src/scholar_fetch
 ```
 
-离线单元测试不得访问网络。沙箱集成测试需要显式启用，且不得在 CI 中使用真实校园凭据。runner 要求和真实传输人工验收清单见 [沙箱集成 CI](docs/SANDBOX_CI.md)，贡献流程见 [贡献指南](CONTRIBUTING.md)。
+离线单元测试不得访问网络。沙箱集成测试需要显式启用，且不得在 CI 中使用真实校园凭据。测试分层、故障注入和性能检查见 [测试策略](docs/TESTING.md)，runner 要求和真实传输人工验收清单见 [沙箱集成 CI](docs/SANDBOX_CI.md)，贡献流程见 [贡献指南](CONTRIBUTING.md)。
 
 ## Provider 与 Adapter 插件
 
@@ -266,6 +266,7 @@ my_source = 'my_package.adapter:MyAdapterSpec'
 - [缓存与任务状态](docs/STATE_ZH.md)
 - [发布与产物验证](docs/RELEASING.md)
 - [沙箱集成 CI](docs/SANDBOX_CI.md)
+- [测试策略](docs/TESTING.md)
 - [HF runtime](docs/RUNTIME.md)
 - [凭据管理](docs/CREDENTIALS.md)
 - [新增校园 provider](docs/PROVIDERS.md)

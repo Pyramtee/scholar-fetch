@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -14,6 +15,9 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from scholar_fetch import auth, credentials  # noqa: E402
 from scholar_fetch.errors import ConfigError  # noqa: E402
+
+ACCOUNT = "dummy-account"
+TEST_VALUE = "dummy-password-not-real"
 
 
 def config_for(directory: Path, **updates) -> dict:
@@ -150,6 +154,145 @@ class BackendGuidanceTests(unittest.TestCase):
                 credentials.setup_backend(config)
 
         self.assertEqual(credential_file.read_text(encoding="utf-8"), payload)
+
+
+class SecretToolPersistenceTests(unittest.TestCase):
+    def test_secret_tool_round_trip_persists_without_plaintext_file(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        directory = Path(temporary.name)
+        config = config_for(directory, credential_store="secret-tool")
+        stored: dict[tuple[str, ...], str] = {}
+
+        def run(command, **kwargs):
+            operation = command[1]
+            attributes = tuple(command[command.index("service") :])
+            if operation == "store":
+                stored[attributes] = kwargs["input"]
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            if operation == "lookup":
+                payload = stored.get(attributes)
+                if payload is None:
+                    return SimpleNamespace(returncode=1, stdout="", stderr="")
+                return SimpleNamespace(returncode=0, stdout=payload + "\n", stderr="")
+            if operation == "clear":
+                stored.pop(attributes, None)
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            raise AssertionError(f"unexpected secret-tool operation: {operation}")
+
+        with (
+            patch.object(credentials, "_python_keyring") as keyring,
+            patch.object(
+                credentials, "_secret_tool_path", return_value="/mock/secret-tool"
+            ),
+            patch.object(credentials.sp, "run", side_effect=run),
+        ):
+            credentials.store_credentials("fudan", ACCOUNT, TEST_VALUE, config)
+            loaded = credentials.load_credentials("fudan", config)
+            credentials.delete_credentials("fudan", config)
+            with self.assertRaisesRegex(ConfigError, "未保存"):
+                credentials.load_credentials("fudan", config)
+
+        self.assertEqual(loaded, {"account": ACCOUNT, "password": TEST_VALUE})
+        self.assertEqual(stored, {})
+        self.assertFalse((config["config_dir"] / "uis.json").exists())
+        keyring.assert_not_called()
+
+    def test_payload_size_boundary_is_enforced_before_backend_access(self):
+        config = config_for(Path("/unused"), credential_store="secret-tool")
+        overhead = len(credentials._encode_payload(ACCOUNT, "").encode("utf-8"))
+        password = "x" * (credentials._MAX_CREDENTIAL_BYTES - overhead)
+        self.assertEqual(
+            len(credentials._encode_payload(ACCOUNT, password).encode("utf-8")),
+            credentials._MAX_CREDENTIAL_BYTES,
+        )
+
+        with (
+            patch.object(
+                credentials, "_secret_tool_path", return_value="/mock/secret-tool"
+            ),
+            patch.object(
+                credentials.sp,
+                "run",
+                return_value=SimpleNamespace(returncode=0, stdout="", stderr=""),
+            ) as run,
+        ):
+            credentials.store_credentials("fudan", ACCOUNT, password, config)
+            with self.assertRaisesRegex(ConfigError, "载荷过大"):
+                credentials.store_credentials("fudan", ACCOUNT, password + "x", config)
+
+        run.assert_called_once()
+
+    def test_config_backend_override_is_used_for_status_and_storage(self):
+        config = config_for(
+            Path("/unused"),
+            credential_store="file",
+            _credential_backend="secret-tool",
+        )
+        with (
+            patch.object(credentials, "_python_keyring") as keyring,
+            patch.object(
+                credentials, "_secret_tool_path", return_value="/mock/secret-tool"
+            ),
+            patch.object(
+                credentials.sp,
+                "run",
+                return_value=SimpleNamespace(returncode=0, stdout="", stderr=""),
+            ) as run,
+        ):
+            status = credentials.credential_backend_status(config)
+            credentials.store_credentials("fudan", ACCOUNT, TEST_VALUE, config)
+
+        self.assertEqual(status["backend"], "secret-tool")
+        self.assertEqual(status["selected"], "secret-tool")
+        self.assertEqual(status["source"], "argument")
+        run.assert_called_once()
+        keyring.assert_not_called()
+
+    def test_explicit_backend_argument_overrides_config_override(self):
+        config = config_for(
+            Path("/unused"),
+            credential_store="file",
+            _credential_backend="secret-tool",
+        )
+        module = Mock()
+        module.get_keyring.return_value = SimpleNamespace()
+        with (
+            patch.object(credentials, "keyring", module),
+            patch.object(credentials, "_secret_tool_path") as secret_tool,
+            patch.object(credentials.sp, "run") as run,
+        ):
+            status = credentials.credential_backend_status(config, backend="keyring")
+            credentials.store_credentials(
+                "fudan", ACCOUNT, TEST_VALUE, config, backend="keyring"
+            )
+
+        self.assertEqual(status["backend"], "keyring")
+        self.assertEqual(status["selected"], "keyring")
+        module.set_password.assert_called_once()
+        secret_tool.assert_not_called()
+        run.assert_not_called()
+
+    def test_auto_unavailable_never_invokes_file_backend(self):
+        config = config_for(Path("/unused"), credential_file=Path("/unused/uis.json"))
+        with (
+            patch.object(credentials, "_python_keyring", return_value=None),
+            patch.object(credentials, "_secret_tool_path", return_value=None),
+            patch.object(credentials, "_file_operation") as file_operation,
+        ):
+            for operation in ("load", "store", "delete"):
+                with self.subTest(operation=operation):
+                    with self.assertRaises(ConfigError):
+                        if operation == "load":
+                            credentials.load_credentials("fudan", config)
+                        elif operation == "store":
+                            credentials.store_credentials(
+                                "fudan", ACCOUNT, TEST_VALUE, config
+                            )
+                        else:
+                            credentials.delete_credentials("fudan", config)
+
+        file_operation.assert_not_called()
 
 
 class AuthSetupBackendTests(unittest.TestCase):

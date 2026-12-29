@@ -105,7 +105,12 @@ The Python verifier checks that:
 - at least one wheel and one sdist exist and are covered by `SHA256SUMS`;
 - every wheel is a valid ZIP archive with `METADATA` and `WHEEL` files;
 - every sdist is a readable gzip tar archive containing `PKG-INFO` and
-  `pyproject.toml`, with no absolute or parent-traversal member paths.
+  `pyproject.toml`, with no absolute or parent-traversal member paths;
+- release directories and artifacts are not symlinks, archive members are
+  regular files or directories only, and duplicate/unsafe member names are
+  rejected;
+- checksum, SBOM, archive-member, and uncompressed archive sizes stay within
+  bounded limits.
 
 The verifier never extracts archives and never accesses the network.
 

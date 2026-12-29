@@ -95,6 +95,29 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn("python_full_version < '3.11'", runtime.LOCK_PATH.read_text())
         self.assertIn("python_full_version >= '3.11'", runtime.LOCK_PATH.read_text())
 
+    def test_lock_bytes_select_a_distinct_managed_cache_entry(self):
+        self.make_python(self.prefix)
+        self.write_marker()
+        changed_lock = self.base / "requirements-hf.lock"
+        changed_lock.write_bytes(runtime.LOCK_PATH.read_bytes() + b"\n# changed\n")
+        changed_sha256 = hashlib.sha256(changed_lock.read_bytes()).hexdigest()
+        expected = (
+            self.config["cache_dir"] / "runtimes" / "hf" / changed_sha256 / "venv"
+        )
+        with (
+            patch.object(runtime, "LOCK_PATH", changed_lock),
+            patch.object(runtime.shutil, "which", return_value=None),
+            patch.object(runtime.sp, "run", side_effect=self.pip_run),
+        ):
+            result = runtime.ensure_hf_runtime(self.config)
+        self.assertEqual(result, expected)
+        self.assertNotEqual(result, self.prefix)
+        self.assertTrue(self.prefix.exists())
+        marker = json.loads(
+            (expected / runtime.MARKER_NAME).read_text(encoding="utf-8")
+        )
+        self.assertEqual(marker["lock_sha256"], changed_sha256)
+
     def test_explicit_prefix_is_verified_and_returned(self):
         prefix = self.base / "explicit"
         executable = self.make_python(prefix)
@@ -116,6 +139,13 @@ class RuntimeTests(unittest.TestCase):
         config = {**self.config, "hf_prefix": self.base / "missing"}
         with self.assertRaisesRegex(ConfigError, "HF Python 不可用"):
             runtime.ensure_hf_runtime(config)
+
+    def test_explicit_prefix_rejects_invalid_path_values(self):
+        for value in (True, 42, b"/tmp/hf", "", "   "):
+            with self.subTest(value=value), patch.object(runtime.sp, "run") as run:
+                with self.assertRaises(ConfigError):
+                    runtime.ensure_hf_runtime({**self.config, "hf_prefix": value})
+            run.assert_not_called()
 
     def test_explicit_prefix_version_mismatch_is_rejected(self):
         prefix = self.base / "explicit"
@@ -216,6 +246,21 @@ class RuntimeTests(unittest.TestCase):
         self.assertFalse(sentinel.exists())
         marker = json.loads(self.marker.read_text(encoding="utf-8"))
         self.assertEqual(marker["lock_sha256"], self.lock.sha256)
+
+    def test_repair_explicit_prefix_only_verifies_it(self):
+        prefix = self.base / "explicit"
+        self.make_python(prefix)
+        sentinel = prefix / "user-file"
+        sentinel.write_text("keep", encoding="utf-8")
+        with (
+            patch.object(runtime.shutil, "which") as which,
+            patch.object(runtime.sp, "run", return_value=self.completed()) as run,
+        ):
+            result = runtime.repair_hf_runtime({**self.config, "hf_prefix": prefix})
+        self.assertEqual(result, prefix)
+        self.assertEqual(sentinel.read_text(encoding="utf-8"), "keep")
+        which.assert_not_called()
+        run.assert_called_once()
 
     def test_status_reports_missing_ready_and_broken(self):
         with patch.object(runtime.sp, "run") as run:

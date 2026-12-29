@@ -118,22 +118,21 @@ class _StepError(Exception):
 
 
 def _site_path(config: Mapping[str, Any]) -> Path:
+    """Resolve the site file exactly as the config loader does.
+
+    ``config_dir`` controls provider/profile data and is not necessarily the
+    directory containing ``site.json``.  Only an explicit path supplied by the
+    caller may override ``SCHOLAR_FETCH_SITE`` and the XDG default.
+    """
+
     for key in ("_site_path", "site_path", "config_file"):
         value = config.get(key)
-        if isinstance(value, (str, os.PathLike)) and str(value).strip():
-            return Path(value).expanduser()
-
-    environment = os.environ.get("SCHOLAR_FETCH_SITE")
-    if environment and environment.strip():
-        return Path(environment).expanduser()
-
-    config_dir = config.get("config_dir")
-    if isinstance(config_dir, (str, os.PathLike)) and str(config_dir).strip():
-        return Path(config_dir).expanduser() / "site.json"
-
-    config_home = os.environ.get("XDG_CONFIG_HOME")
-    root = Path(config_home).expanduser() if config_home else Path.home() / ".config"
-    return root / "scholar-fetch" / "site.json"
+        if value is None:
+            continue
+        if not isinstance(value, (str, os.PathLike)) or not str(value).strip():
+            raise ConfigError(f"{key} 必须是非空路径")
+        return config_module.resolve_config_path(value)
+    return config_module.resolve_config_path()
 
 
 def _config_command(path: Path) -> str:

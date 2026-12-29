@@ -147,6 +147,7 @@ elif mode == "fetch":
         os.environ,
         SSL_CERT_FILE="/tmp/limited.crt",
         REQUESTS_CA_BUNDLE="/tmp/limited.crt",
+        CURL_CA_BUNDLE="/tmp/limited.crt",
         SCHOLAR_FETCH_ADAPTER_ROOT=cfg.get("adapter_root", "/adapter-root"),
         SCHOLAR_FETCH_ADAPTER_MODULE=cfg.get("adapter_module", ""),
     )

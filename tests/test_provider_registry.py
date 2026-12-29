@@ -56,6 +56,21 @@ class MissingMethodProvider(ExternalProvider):
     inspect = None
 
 
+class InvalidCredentialCapabilityProvider(ExternalProvider):
+    name = "invalid_credential_capability"
+    requires_credentials = "yes"
+
+
+class InvalidRequiredToolsProvider(ExternalProvider):
+    name = "invalid_required_tools"
+    required_tools = "node"
+
+
+class InvalidRequiredToolNameProvider(ExternalProvider):
+    name = "invalid_required_tool_name"
+    required_tools = ("node", "")
+
+
 class ConstructorFailureProvider(ExternalProvider):
     name = "constructor_failure"
 
@@ -94,6 +109,10 @@ class ProviderRegistryTests(unittest.TestCase):
 
         self.assertIsInstance(manual, ManualProvider)
         self.assertIsInstance(fudan, FudanProvider)
+        self.assertFalse(manual.requires_credentials)
+        self.assertEqual(manual.required_tools, ())
+        self.assertTrue(fudan.requires_credentials)
+        self.assertEqual(fudan.required_tools, ("node", "chromium"))
         self.assertEqual(set(providers), {"manual", "fudan"})
         self.assertIsInstance(providers["manual"], ManualProvider)
         self.assertIsInstance(providers["fudan"], FudanProvider)
@@ -115,6 +134,8 @@ class ProviderRegistryTests(unittest.TestCase):
         ) as discover:
             external = registry.get_provider("external")
             self.assertIsInstance(external, ExternalProvider)
+            self.assertFalse(external.requires_credentials)
+            self.assertEqual(external.required_tools, ())
             self.assertIs(registry.get_provider("external"), external)
             self.assertIs(registry.get_provider("instance"), instance)
             providers = registry.list_providers()
@@ -159,6 +180,12 @@ class ProviderRegistryTests(unittest.TestCase):
             (EmptyNameProvider, "provider.name"),
             (WhitespaceNameProvider, "provider.name"),
             (MissingMethodProvider(), "status/login/inspect"),
+            (
+                InvalidCredentialCapabilityProvider,
+                "requires_credentials 必须是布尔值",
+            ),
+            (InvalidRequiredToolsProvider, "required_tools"),
+            (InvalidRequiredToolNameProvider, "required_tools"),
             (ConstructorFailureProvider, "实例化失败"),
         ]
 

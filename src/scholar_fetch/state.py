@@ -27,7 +27,9 @@ MANIFEST_NAME = "manifest.json"
 JOURNAL_NAME = "publish-journal.json"
 PARTIAL_NAME = "partial"
 
-_PACKAGE_TEMP_RE = re.compile(r"tmp[a-z0-9_]{8}\Z")
+_PACKAGE_TEMP_RE = re.compile(
+    r"(?:tmp[a-z0-9_]{8}|\.[0-9a-f]{64}\.[a-z0-9_]{8}\.tmp)\Z"
+)
 _LOCK_HASH_RE = re.compile(r"[0-9a-f]{64}\Z")
 _TERMINAL_JOURNAL_STATES = {"complete", "manifest", "committed"}
 _FILE_FLAGS = (
@@ -627,6 +629,14 @@ def cache_prune(
                     )
                 )
 
+    # A publisher may have created a journal after the planning scan.
+    if not dry_run:
+        for candidate in candidates:
+            if candidate["kind"] == "partial" and _has_journal(
+                Path(candidate["path"]).parent
+            ):
+                raise ValueError("partial 在删除前出现 journal，拒绝删除")
+
     removed = _apply_candidates(candidates, dry_run)
     return _cleanup_result(
         dry_run,
@@ -689,9 +699,9 @@ def jobs_clean(root: str | os.PathLike[str], dry_run: bool = True) -> dict[str, 
             # Verification includes the manifest schema and every published
             # file's size and SHA-256.  Nothing is deleted before it succeeds.
             manifest_data = output.verify(manifest)
-            if not _terminal_journal(task, output_root, manifest_data):
-                if _has_journal(task):
-                    continue
+            has_terminal_journal = _terminal_journal(task, output_root, manifest_data)
+            if not has_terminal_journal and _has_journal(task):
+                continue
 
             partial = task / PARTIAL_NAME
             if _optional_lstat(partial) is not None:
@@ -705,7 +715,7 @@ def jobs_clean(root: str | os.PathLike[str], dry_run: bool = True) -> dict[str, 
                             empty_only=True,
                         )
                     )
-            if _has_journal(task):
+            if has_terminal_journal:
                 candidates.append(
                     _file_candidate(
                         "journal",
@@ -713,6 +723,18 @@ def jobs_clean(root: str | os.PathLike[str], dry_run: bool = True) -> dict[str, 
                         "已由当前清单证明过期的发布 journal",
                     )
                 )
+
+    # Fail closed if a journal changed state while candidates were collected.
+    if not dry_run:
+        checked: set[Path] = set()
+        for candidate in candidates:
+            task = Path(candidate["path"]).parent
+            if task in checked or not _has_journal(task):
+                continue
+            manifest_data = output.verify(task / MANIFEST_NAME)
+            if not _terminal_journal(task, output_root, manifest_data):
+                raise ValueError("journal 在删除前变为活动状态或与清单不一致")
+            checked.add(task)
 
     removed = _apply_candidates(candidates, dry_run)
     return _cleanup_result(dry_run, candidates, removed)

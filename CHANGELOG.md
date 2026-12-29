@@ -5,6 +5,29 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- 扩大故障注入覆盖：HF/GCS 续传、计划版本固定、发布 journal 恢复、批量离线校验、沙箱插件、门户探测、缓存清理和 release verifier。
+- 默认 pytest 增加进程内 DNS/IPv4/IPv6 网络防护，并新增测试策略文档。
+
+### Fixed
+
+- 损坏的完整 LFS partial 现在会删除后重新完整下载，不再错误减少进度总量。
+- 递归 GCS plan 要求每个文件完整固定 size、generation 和 CRC32C。
+- Plan 目标路径会拒绝现存路径组件中的符号链接，不再把符号链接解析掉。
+- 发布恢复正确识别 manifest 提交点，并保留不一致的 journal 现场。
+- Quickstart 使用统一的 explicit/environment/XDG 配置路径解析。
+- 凭据载荷超过存储上限时在访问后端前失败。
+- 批量离线校验移到配置加载之前，并复用 adapter parser、稳定堆排序和严格目标可写性检查。
+- 插件 bootstrap 保留正确的 `__main__` 身份，Python adapter 获得完整 CA 环境，registry 拒绝保留操作名和非法 info actions。
+- 门户探测强制证书/主机名校验，并正确限制第四次重定向。
+- 缓存清理在删除前重新验证 journal；release verifier 拒绝符号链接、特殊归档成员和超限归档。
+- JSON 模式将 provider/plugin 的意外 stdout 转发到 stderr，`auth_required` 退出码统一为 3，completion 不再加载配置。
+- Channel 强化 progress 事件校验、日志脱敏/截断、子进程清理和 profile 目标完整性检查。
+- 包缓存校验 SHA-256 路径键并使用原子临时文件；指南渲染改用标准库 HTMLParser，避免正则布局脆弱性。
+
 ## [0.2.0] - 2026-12-28
 
 ### Changed

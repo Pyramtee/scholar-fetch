@@ -364,6 +364,9 @@ def load_config(
     explicit file after user confirmation.  Other commands still fail fast.
     """
 
+    if not isinstance(allow_missing, bool):
+        raise ConfigError("allow_missing 必须是布尔值")
+
     explicit = site_path is not None
     environment_path = os.environ.get("SCHOLAR_FETCH_SITE")
     use_environment = not explicit and bool(
@@ -542,4 +545,10 @@ def config_init(path: str | os.PathLike[str], force: bool = False) -> Path:
     return destination
 
 
-__all__ = ["config_init", "load_config", "load_profile", "validate_config"]
+__all__ = [
+    "config_init",
+    "load_config",
+    "load_profile",
+    "resolve_config_path",
+    "validate_config",
+]

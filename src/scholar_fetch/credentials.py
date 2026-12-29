@@ -408,11 +408,14 @@ def _validate_credential_values(account: Any, password: Any) -> tuple[str, str]:
 
 
 def _encode_payload(account: str, password: str) -> str:
-    return json.dumps(
+    payload = json.dumps(
         {"account": account, "password": password},
         ensure_ascii=False,
         separators=(",", ":"),
     )
+    if len(payload.encode("utf-8")) > _MAX_CREDENTIAL_BYTES:
+        raise ConfigError("凭据载荷过大")
+    return payload
 
 
 def _decode_payload(raw: Any) -> dict[str, str]:

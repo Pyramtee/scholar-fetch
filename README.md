@@ -234,7 +234,7 @@ ruff check src tests
 mypy src/scholar_fetch
 ```
 
-Offline unit tests must not access the network. Sandbox integration tests require explicit opt-in and must never use real campus credentials in CI. See [Contributing](CONTRIBUTING.md) and [Sandbox integration CI](docs/SANDBOX_CI.md) for runner requirements and the manual real-transfer checklist.
+Offline unit tests must not access the network. Sandbox integration tests require explicit opt-in and must never use real campus credentials in CI. See [Testing strategy](docs/TESTING.md), [Contributing](CONTRIBUTING.md), and [Sandbox integration CI](docs/SANDBOX_CI.md) for fault-injection coverage, runner requirements, and the manual real-transfer checklist.
 
 ## Provider and adapter plugins
 
@@ -260,6 +260,7 @@ Plugins run with the privileges of the `scholar-fetch` process, so install only 
 - [Cache and job state](docs/STATE.md)
 - [Releasing and artifact verification](docs/RELEASING.md)
 - [Sandbox integration CI](docs/SANDBOX_CI.md)
+- [Testing strategy](docs/TESTING.md)
 - [HF runtime](docs/RUNTIME.md)
 - [Credential management](docs/CREDENTIALS.md)
 - [Adding a campus provider](docs/PROVIDERS.md)

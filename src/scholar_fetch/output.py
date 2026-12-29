@@ -823,6 +823,26 @@ def recover_publication(state, dest):
     # Validate everything before changing the destination. A conflict must
     # leave both the target tree and the journal untouched.
     _validate_journal_manifest(data)
+
+    # Replacing the manifest is the commit point.  A crash can leave the
+    # journal in ``manifest`` after that replacement, or in ``committed``
+    # before journal cleanup.  When the durable manifest already matches, only
+    # the journal needs removing; rewriting it would make recovery fail during
+    # an unrelated later disk-full or I/O error.
+    if data["state"] in ("manifest", "committed"):
+        manifest = state / "manifest.json"
+        try:
+            current = _read_json_file(manifest)
+        except FileNotFoundError:
+            pass
+        else:
+            _validate_manifest_data(current)
+            if current == data["manifest_data"]:
+                _remove_journal(journal)
+                return True
+            if data["state"] == "committed":
+                raise OutputConflict("发布 journal 与已写入清单不一致，保留现场")
+
     stage = _journal_stage(data, state)
     try:
         stage_fd = _open_directory(stage)
@@ -1043,6 +1063,8 @@ def rollback_publication(journal, dest):
         _remove_journal(journal)
         return True
 
+    _validate_journal_manifest(data)
+
     # Replacing the manifest is the commit point. If a later fsync failed, the
     # new manifest proves that deleting its files would be unsafe.
     if data["state"] in ("manifest", "committed"):
@@ -1052,6 +1074,7 @@ def rollback_publication(journal, dest):
         except FileNotFoundError:
             pass
         else:
+            _validate_manifest_data(current)
             if current == data["manifest_data"]:
                 _remove_journal(journal)
                 return True

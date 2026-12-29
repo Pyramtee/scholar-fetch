@@ -220,6 +220,78 @@ def test_apply_gcs_pins_single_generation(tmp_path: Path):
     assert called_job["dry_run"] is False
 
 
+@pytest.mark.parametrize("missing", ["size", "generation", "crc32c"])
+def test_recursive_gcs_plan_requires_complete_version_pins(
+    tmp_path: Path, missing: str
+):
+    job, preview = gcs_inputs(tmp_path)
+    job.update(recursive=True, object="data/", generation=None)
+    preview.pop("generation")
+    del preview["files"][0][missing]
+
+    with pytest.raises(ValueError, match=missing):
+        save_plan(GCS_SPEC, job, preview, tmp_path / "gcs.json")
+
+
+def test_apply_gcs_pins_every_recursive_object(tmp_path: Path):
+    job, preview = gcs_inputs(tmp_path)
+    job.update(recursive=True, object="data/", generation=None)
+    preview.pop("generation")
+    preview["files"].append(
+        {
+            "object": "data/sub/two.bin",
+            "path": "sub/two.bin",
+            "size": 4,
+            "generation": "987654321",
+            "crc32c": "AAAAAA==",
+        }
+    )
+    plan = load_plan(save_plan(GCS_SPEC, job, preview, tmp_path / "gcs.json"))
+    factory = Mock(return_value=object())
+
+    with patch(
+        "scholar_fetch.plan.output.transfer", return_value={"files": []}
+    ) as transfer:
+        apply_plan(plan, factory, {})
+
+    called_job = transfer.call_args.args[1]
+    assert called_job["dry_run"] is False
+    assert called_job["generation"] is None
+    assert called_job["expected_files"] == [
+        {key: item[key] for key in ("path", "size", "generation", "crc32c")}
+        for item in preview["files"]
+    ]
+
+
+@pytest.mark.parametrize("through_parent", [False, True])
+def test_plan_destination_rejects_symlink_without_resolving(
+    tmp_path: Path, through_parent: bool
+):
+    real = tmp_path / "real"
+    real.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(real, target_is_directory=True)
+    job, preview = hf_inputs(tmp_path)
+    unsafe_dest = alias / "output" if through_parent else alias
+    with pytest.raises(ValueError, match="符号链接"):
+        save_plan(
+            HF_SPEC,
+            job,
+            {**preview, "dest": str(unsafe_dest)},
+            tmp_path / "unsafe.json",
+        )
+    path = save_plan(HF_SPEC, job, preview, tmp_path / "plan.json")
+    data = load_plan(path)
+    data["dest"] = str(unsafe_dest)
+    write_raw(path, data)
+
+    with pytest.raises(ValueError, match="符号链接"):
+        load_plan(path)
+
+    assert alias.is_symlink()
+    assert not (real / "output").exists()
+
+
 def test_apply_accepts_one_argument_factory_and_validates_first(tmp_path: Path):
     job, preview = hf_inputs(tmp_path)
     plan = load_plan(save_plan(HF_SPEC, job, preview, tmp_path / "plan.json"))

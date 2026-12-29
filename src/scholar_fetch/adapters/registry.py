@@ -102,6 +102,16 @@ def _validate_spec(spec: Any, entry_point: str) -> None:
     version = getattr(spec, "version", None)
     if version is not None:
         _text(version, "version", owner)
+    info_actions = getattr(spec, "info_actions", ())
+    if not isinstance(info_actions, tuple) or any(
+        not isinstance(action, str) or not _NAME.fullmatch(action)
+        for action in info_actions
+    ):
+        raise ConfigError(f"{owner} 字段 info_actions 必须是由 CLI 安全名称组成的元组")
+    if len(set(info_actions)) != len(info_actions) or any(
+        action in ("download", "plan") for action in info_actions
+    ):
+        raise ConfigError(f"{owner} 字段 info_actions 包含重复或保留的操作名称")
     for method in _METHODS:
         if not callable(getattr(spec, method, None)):
             raise ConfigError(f"{owner} 缺少可调用方法 {method}")

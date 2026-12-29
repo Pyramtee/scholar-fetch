@@ -106,6 +106,20 @@ def _destination(value: Any, *, require_absolute: bool = True) -> str:
         if require_absolute:
             raise ValueError("plan 字段 dest 必须是绝对路径")
         raw = Path.cwd() / raw
+
+    # Do not resolve the destination: doing so would turn an approved symlink
+    # into an apparently safe absolute path.  Inspect every existing component
+    # instead, including ancestors of a destination that does not exist yet.
+    for candidate in reversed((raw, *raw.parents)):
+        try:
+            info = candidate.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise ValueError(f"无法检查 plan 目标目录 {candidate}: {exc}") from exc
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError(f"plan 字段 dest 含符号链接 {candidate}")
+
     normalized = Path(os.path.abspath(os.fspath(raw)))
     if normalized == Path(normalized.anchor):
         raise ValueError("plan 字段 dest 不能是文件系统根目录")
@@ -295,8 +309,13 @@ def _validate_plan(
                 raise ValueError("单对象 GCS plan 必须只有一个预览文件")
             if generation is None:
                 raise ValueError("GCS plan 必须固定 generation")
-        elif any("generation" not in item for item in files):
-            raise ValueError("递归 GCS plan 的每个文件都必须固定 generation")
+        else:
+            for item in files:
+                for field in ("size", "generation", "crc32c"):
+                    if field not in item:
+                        raise ValueError(
+                            f"递归 GCS plan 的文件必须包含 {field} 版本固定信息"
+                        )
     return data, spec
 
 

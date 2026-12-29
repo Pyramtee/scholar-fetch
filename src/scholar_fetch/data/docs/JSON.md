@@ -34,11 +34,13 @@
 
 - `usage_error`：参数错误，退出码 2；
 - `config_error`：配置或 profile 无效；
-- `auth_required`：需要校园认证；
+- `auth_required`：需要校园认证，退出码 3；
 - `auth_state`：provider 认证失败或超时；
 - `checksum_mismatch`：摘要不一致；
 - `output_conflict`：目标文件内容冲突；
 - `runtime_error`：其他运行错误。
+
+退出码约定：`0` 成功，`1` 配置/运行/校验失败，`2` 参数错误，`3` 需要认证或诊断未就绪，`130` 用户中断。
 
 ## Manifest
 

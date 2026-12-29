@@ -143,12 +143,46 @@ class PortalProbeTests(unittest.TestCase):
         self.assertTrue(result["redirect_not_followed"])
         self.assertEqual(get.call_count, 1)
 
+    def test_cross_host_redirect_is_returned_without_a_second_request(self):
+        with patch.object(
+            portal_probe,
+            "_get_once",
+            return_value=(302, "https://portal.example/next?trace=private"),
+        ) as get:
+            result = self.probe("https://one.example/start")
+
+        self.assertEqual(
+            result,
+            {
+                "final_url": "https://portal.example/next",
+                "hosts": ["one.example", "portal.example"],
+                "status": 302,
+                "redirect_not_followed": True,
+            },
+        )
+        self.assertEqual(get.call_count, 1)
+        self.assertNotIn("trace=", json.dumps(result))
+
+    def test_port_change_is_a_cross_host_redirect(self):
+        with patch.object(
+            portal_probe,
+            "_get_once",
+            return_value=(302, "https://one.example:8443/next"),
+        ) as get:
+            result = self.probe("https://one.example/start")
+
+        self.assertEqual(result["final_url"], "https://one.example:8443/next")
+        self.assertTrue(result["redirect_not_followed"])
+        self.assertEqual(get.call_count, 1)
+
     def test_rejects_dangerous_redirect_before_following(self):
         dangerous = (
             "http://evil.example/",
             "https://user:password@evil.example/",
             "https://evil.example/?sig=secret",
             "https://evil.example/?X-Amz-Credential=secret",
+            "https://evil.example/?%54oKeN=secret",
+            "https://evil.example/?sig%5B%5D=secret",
         )
         for location in dangerous:
             with self.subTest(location=location):
@@ -165,6 +199,9 @@ class PortalProbeTests(unittest.TestCase):
             "https://user@example.edu/",
             "https://example.edu/?access_token=secret",
             "https://example.edu/?X-Amz-Security-Token=secret",
+            "https://example.edu/?%61pi-key=secret",
+            "https://example.edu/?x-amz-algorithm=AWS4-HMAC-SHA256",
+            "https://example.edu/?" + "&".join(f"k{i}=v" for i in range(129)),
         )
         with patch.object(portal_probe, "_get_once") as get:
             for target in dangerous:
@@ -179,6 +216,45 @@ class PortalProbeTests(unittest.TestCase):
             with self.assertRaisesRegex(portal_probe.PortalProbeError, "3 个重定向"):
                 self.probe("https://one.example/")
         self.assertEqual(get.call_count, 4)
+
+    def test_redirect_limit_also_applies_to_a_cross_host_redirect(self):
+        effects = [
+            (302, "/two"),
+            (302, "/three"),
+            (302, "/four"),
+            (302, "https://portal.example/five"),
+        ]
+        with patch.object(portal_probe, "_get_once", side_effect=effects) as get:
+            with self.assertRaisesRegex(portal_probe.PortalProbeError, "3 个重定向"):
+                self.probe("https://one.example/")
+        self.assertEqual(get.call_count, 4)
+
+    def test_ssl_context_requires_certificate_and_hostname_verification(self):
+        context = portal_probe._ssl_context({}, None, None)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
+        self.assertGreaterEqual(context.minimum_version, ssl.TLSVersion.TLSv1_2)
+
+        unverified = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        unverified.check_hostname = False
+        unverified.verify_mode = ssl.CERT_NONE
+        with patch.object(portal_probe, "_get_once") as get:
+            with self.assertRaisesRegex(portal_probe.PortalProbeError, "必须验证证书"):
+                portal_probe.probe("https://example.edu/", context=unverified)
+        get.assert_not_called()
+
+    def test_tls_certificate_error_is_classified_and_connection_closed(self):
+        connection = Mock()
+        connection.request.side_effect = ssl.SSLCertVerificationError(
+            1, "certificate verify failed"
+        )
+        context = ssl.create_default_context()
+        with patch.object(
+            portal_probe.http.client, "HTTPSConnection", return_value=connection
+        ):
+            with self.assertRaises(portal_probe.PortalCertificateError):
+                portal_probe._get_once("https://example.edu/", 1.0, context)
+        connection.close.assert_called_once()
 
     def test_certificate_failure_never_disables_verification(self):
         error = portal_probe.PortalCertificateError("certificate required")

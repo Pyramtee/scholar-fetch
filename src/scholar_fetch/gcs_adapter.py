@@ -181,6 +181,8 @@ class Storage:
             for item in expected:
                 if not isinstance(item, dict) or not isinstance(item.get("path"), str):
                     raise ValueError("GCS plan expected_files 无效")
+                if any(field not in item for field in ("size", "generation", "crc32c")):
+                    raise ValueError("GCS plan expected_files 缺少版本固定信息")
                 path = safe_path(item["path"])
                 if path in expected_by_path:
                     raise ValueError("GCS plan expected_files 含重复路径")

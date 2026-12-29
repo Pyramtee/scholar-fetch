@@ -184,6 +184,13 @@ def _ssl_context(
     selected: Any, context: ssl.SSLContext | None, ca_file: str | None
 ) -> ssl.SSLContext:
     if context is not None:
+        # Test doubles may omit SSL attributes, but a real caller-provided
+        # context must not be able to disable certificate or hostname checks.
+        if isinstance(context, ssl.SSLContext):
+            if context.verify_mode != ssl.CERT_REQUIRED or not context.check_hostname:
+                raise PortalProbeError("门户 HTTPS 探测必须验证证书和主机名")
+            if context.minimum_version < ssl.TLSVersion.TLSv1_2:
+                context.minimum_version = ssl.TLSVersion.TLSv1_2
         return context
     selected_ca = None
     trust = None
@@ -295,6 +302,8 @@ def probe(
                 "hosts": hosts,
                 "status": status,
             }
+        if followed == MAX_REDIRECTS:
+            raise PortalProbeError("门户探测超过 3 个重定向")
         current = urljoin(current, location)
         # Validate before the next loop iteration can issue a request.
         next_parsed = _validate_url(current)
@@ -311,8 +320,6 @@ def probe(
                 "status": status,
                 "redirect_not_followed": True,
             }
-        if followed == MAX_REDIRECTS:
-            raise PortalProbeError("门户探测超过 3 个重定向")
     raise PortalProbeError("门户探测失败")
 
 

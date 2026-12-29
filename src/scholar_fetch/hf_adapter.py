@@ -95,12 +95,19 @@ def lfs_file(common, commit, item, dst, progress=None):
                 for block in iter(lambda: existing.read(CHUNK), b""):
                     digest.update(block)
                     offset += len(block)
-            if offset == item.size and digest.hexdigest() == item.lfs.sha256:
-                os.replace(part, target)
-                if progress is not None:
-                    progress.resume(item.size)
-                return 0
-            if progress is not None:
+            if offset == item.size:
+                if digest.hexdigest() == item.lfs.sha256:
+                    os.replace(part, target)
+                    if progress is not None:
+                        progress.resume(item.size)
+                    return 0
+                # A complete but corrupt partial cannot be resumed. Drop it
+                # before requesting the full object so the progress total is
+                # not reduced for bytes that will actually be downloaded.
+                part.unlink()
+                offset = 0
+                digest = hashlib.sha256()
+            elif progress is not None:
                 progress.resume(offset)
     headers = {
         "Accept": "application/octet-stream",

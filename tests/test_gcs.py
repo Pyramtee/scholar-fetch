@@ -36,7 +36,9 @@ JOB = {
 }
 
 
-def fake_storage(status=200, body=SAMPLE, content_range=None, received=None):
+def fake_storage(
+    status=200, body=SAMPLE, content_range=None, received=None, generation=None
+):
     api = gcs.Storage("www.googleapis.com", 10, None)
     api.metadata = Mock(return_value=META)
 
@@ -46,9 +48,15 @@ def fake_storage(status=200, body=SAMPLE, content_range=None, received=None):
             received.append((path, query, offset))
         response = io.BytesIO(body)
         response.status = status
-        response.getheader = lambda key, default=None: (
-            content_range if key == "Content-Range" else default
-        )
+
+        def getheader(key, default=None):
+            if key == "Content-Range":
+                return content_range
+            if key == "X-Goog-Generation" and generation is not None:
+                return generation
+            return default
+
+        response.getheader = getheader
         yield response
 
     api.get = request
@@ -129,6 +137,111 @@ class TestGcs(unittest.TestCase):
         self.assertEqual([f["path"] for f in files], ["file.bin", "sub/data.bin"])
         self.assertEqual(api.metadata.call_args.args[1]["pageToken"], "two")
 
+    def test_recursive_plan_rejects_changed_missing_and_extra_before_transfer(self):
+        second_meta = {
+            **META,
+            "name": "input/sub/two.bin",
+            "generation": "124",
+            "size": "4",
+            "crc32c": "AAAAAA==",
+        }
+        approved = [
+            gcs.record(META, "file.bin"),
+            gcs.record(second_meta, "sub/two.bin"),
+        ]
+        expected = [
+            {key: item[key] for key in ("path", "size", "generation", "crc32c")}
+            for item in approved
+        ]
+        cases = {
+            "changed-generation": [META, {**second_meta, "generation": "999"}],
+            "changed-crc": [META, {**second_meta, "crc32c": "4waSgw=="}],
+            "changed-size": [META, {**second_meta, "size": "5"}],
+            "missing": [META],
+            "extra": [META, second_meta, {**second_meta, "name": "input/extra"}],
+        }
+        dest = self.root / "output"
+        for case, items in cases.items():
+            api = fake_storage()
+            api.metadata.return_value = {"items": items}
+            api.get = Mock(
+                side_effect=AssertionError("metadata mismatch transferred data")
+            )
+            with self.subTest(case=case), self.assertRaisesRegex(ValueError, "plan"):
+                gcs.fetch(
+                    {
+                        **JOB,
+                        "recursive": True,
+                        "object": "input/",
+                        "expected_files": expected,
+                    },
+                    api,
+                    dest,
+                )
+            api.get.assert_not_called()
+            self.assertFalse(dest.exists())
+
+    def test_recursive_plan_requires_complete_version_pins(self):
+        expected = [
+            {
+                "path": "file.bin",
+                "size": 9,
+                "generation": "123",
+                "crc32c": "4waSgw==",
+            }
+        ]
+        for missing in ("size", "generation", "crc32c"):
+            api = fake_storage()
+            api.metadata.return_value = {"items": [META]}
+            api.get = Mock(
+                side_effect=AssertionError("incomplete plan transferred data")
+            )
+            incomplete = [
+                {key: value for key, value in expected[0].items() if key != missing}
+            ]
+            with (
+                self.subTest(missing=missing),
+                self.assertRaisesRegex(ValueError, "版本固定信息"),
+            ):
+                gcs.fetch(
+                    {
+                        **JOB,
+                        "recursive": True,
+                        "object": "input/",
+                        "expected_files": incomplete,
+                    },
+                    api,
+                    self.root / "output",
+                )
+            api.get.assert_not_called()
+
+    def test_recursive_plan_accepts_reordered_objects(self):
+        second_meta = {**META, "name": "input/sub/two.bin"}
+        approved = [
+            gcs.record(META, "file.bin"),
+            gcs.record(second_meta, "sub/two.bin"),
+        ]
+        expected = [
+            {key: item[key] for key in ("path", "size", "generation", "crc32c")}
+            for item in approved
+        ]
+        api = fake_storage()
+        api.metadata.return_value = {"items": [second_meta, META]}
+        result = gcs.fetch(
+            {
+                **JOB,
+                "recursive": True,
+                "object": "input/",
+                "expected_files": expected,
+                "dry_run": True,
+            },
+            api,
+            self.root,
+        )
+        self.assertEqual(
+            [item["path"] for item in result["files"]], ["sub/two.bin", "file.bin"]
+        )
+
     def test_reject_unsafe_listing(self):
         for key in (
             "other/xyz",
@@ -156,6 +269,22 @@ class TestGcs(unittest.TestCase):
             self.part,
             gcs.partial_path(self.part.parent, {**self.item, "generation": "9"}),
         )
+
+    def test_download_rejects_generation_mismatch(self):
+        api = fake_storage(generation="999")
+        with self.assertRaisesRegex(ValueError, "generation"):
+            gcs.fetch(JOB, api, self.root)
+        self.assertFalse((self.root / "file.bin").exists())
+
+    def test_cached_crc_mismatch_discards_partial_without_request(self):
+        self.part.write_bytes(b"xxxxxxxxx")
+        api = fake_storage()
+        api.get = Mock(side_effect=AssertionError("corrupt cache reached the network"))
+        with self.assertRaisesRegex(ValueError, "CRC32C"):
+            gcs.fetch(JOB, api, self.root)
+        api.get.assert_not_called()
+        self.assertFalse(self.part.exists())
+        self.assertFalse((self.root / "file.bin").exists())
 
     def test_range_rejected_or_ignored(self):
         self.part.write_bytes(b"1234")
