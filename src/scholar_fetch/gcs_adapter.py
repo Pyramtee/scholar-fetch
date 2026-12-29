@@ -477,8 +477,9 @@ def fetch(job, api, dest):
     cache.mkdir(parents=True, exist_ok=True)
     parts = [partial_path(cache, i) for i in files]
     needed = sum(
-        max(0, i["size"] - (p.stat().st_size if p.exists() else 0))
-        + (i["size"] if plan["range_count"] > 1 else 0)
+        2 * i["size"]
+        if plan["range_count"] > 1
+        else max(0, i["size"] - (p.stat().st_size if p.exists() else 0))
         for i, p, plan in zip(files, parts, plans)
     )
     if needed > shutil.disk_usage(dest).free:

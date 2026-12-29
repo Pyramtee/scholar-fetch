@@ -253,6 +253,27 @@ class TestGcs(unittest.TestCase):
         self.assertEqual(list((self.root / ".cache/ranges").rglob("*")), [])
         self.assertEqual(list((self.root / ".cache/gcs").glob("*.part")), [])
 
+    def test_multi_range_preflight_does_not_reuse_single_stream_space(self):
+        data = range_payload(3 * MIB + 17)
+        meta = range_meta("input/file.bin", data)
+        item = gcs.record(meta, "file.bin")
+        single_part = gcs.partial_path(self.root / ".cache/gcs", item)
+        single_part.parent.mkdir(parents=True, exist_ok=True)
+        single_part.write_bytes(data[:MIB])
+        api = range_storage(data, meta, [])
+
+        with patch.object(
+            gcs.shutil, "disk_usage", return_value=Mock(free=2 * len(data) - 1)
+        ):
+            with self.assertRaisesRegex(RuntimeError, "暂存空间不足"):
+                gcs.fetch(
+                    {**JOB, "connections": 2, "min_split_size": MIB},
+                    api,
+                    self.root,
+                )
+
+        api.get.assert_not_called()
+
     def test_fetch_aggregates_range_metrics_across_files(self):
         first = range_payload(3 * MIB + 17)
         second = range_payload(5 * MIB + 17)
