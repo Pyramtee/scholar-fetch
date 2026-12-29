@@ -17,7 +17,7 @@ from typing import Any
 from ..config import load_profile
 from .. import credentials
 from ..errors import AuthStateError, AuthenticationRequired, ConfigError
-from ..packages import ENV, LIBS, prepare
+from ..packages import ENV, browser_libs, prepare
 from ..sandbox import browser_sandbox
 from .base import CampusProvider, ProviderContext, ProviderStatus
 
@@ -149,7 +149,7 @@ class FudanProvider(CampusProvider):
         with tempfile.TemporaryDirectory(prefix="scholar-auth-") as directory:
             work = Path(directory)
             prepare(
-                {**LIBS, **sandbox_packages},
+                {**browser_libs(ctx.config), **sandbox_packages},
                 work,
                 config=ctx.config,
                 cache_dir=ctx.config.get("cache_dir"),

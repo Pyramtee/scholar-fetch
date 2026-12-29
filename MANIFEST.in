@@ -1,5 +1,7 @@
 include LICENSE
 include README.md
+include README.zh-CN.md
+include requirements-dev.lock
 include SECURITY.md
 include CONTRIBUTING.md
 include CODE_OF_CONDUCT.md
@@ -10,6 +12,7 @@ include site.example.json
 recursive-include src/scholar_fetch *.json *.mjs *.md *.lock *.in
 recursive-include docs *.md
 recursive-include tests *.py
+recursive-include scripts *.py
 
 prune .scholar-fetch
 prune .cache

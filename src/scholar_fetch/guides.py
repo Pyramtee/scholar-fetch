@@ -18,6 +18,7 @@ PAGES = {
 DATA = ROOT / "data" / "docs"
 LOCAL = {
     "readme": "README.md",
+    "readme-zh": "README.zh-CN.md",
     "agent": "AGENTS.md",
     "gcs": "GCS.md",
     "debug": "DEBUG.md",
@@ -25,6 +26,13 @@ LOCAL = {
     "design": "DESIGN.md",
     "campus": "CAMPUS.md",
     "install": "INSTALL.md",
+    "install-en": "INSTALL_EN.md",
+    "campus-en": "CAMPUS_EN.md",
+    "quickstart-en": "QUICKSTART_EN.md",
+    "supported-sources": "SUPPORTED_SOURCES.md",
+    "state": "STATE.md",
+    "plans": "PLANS.md",
+    "releasing": "RELEASING.md",
     "providers": "PROVIDERS.md",
     "provider-plugins": "PROVIDER_PLUGINS.md",
     "adapter-plugins": "ADAPTER_PLUGINS.md",

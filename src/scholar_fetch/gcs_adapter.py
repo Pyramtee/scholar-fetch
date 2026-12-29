@@ -4,6 +4,7 @@ import base64
 import ctypes
 import hashlib
 import http.client
+import importlib.util
 import json
 import os
 import re
@@ -15,8 +16,23 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, unquote, urlencode, urlsplit
+
+if TYPE_CHECKING:
+    from .sandbox.progress import Progress
+else:
+    if __package__:
+        from .sandbox.progress import Progress
+    else:  # pragma: no cover - executed as /adapter.py in the sandbox
+        _spec = importlib.util.spec_from_file_location(
+            "_scholar_fetch_progress", Path(__file__).with_name("progress.py")
+        )
+        if _spec is None or _spec.loader is None:
+            raise ImportError("无法加载沙箱进度模块")
+        _progress = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(_progress)
+        Progress = _progress.Progress
 
 FIELDS = "name,size,generation,crc32c"
 CHUNK = 1024 * 1024
@@ -156,7 +172,21 @@ class Storage:
             yield selected
             return
         params = {"fields": f"nextPageToken,items({FIELDS})", "prefix": key}
+        expected = job.get("expected_files")
+        expected_by_path = None
+        if expected is not None:
+            if not isinstance(expected, list) or not expected:
+                raise ValueError("GCS plan expected_files 必须是非空数组")
+            expected_by_path = {}
+            for item in expected:
+                if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+                    raise ValueError("GCS plan expected_files 无效")
+                path = safe_path(item["path"])
+                if path in expected_by_path:
+                    raise ValueError("GCS plan expected_files 含重复路径")
+                expected_by_path[path] = item
         seen = set()
+        selected_paths = set()
         count = total = 0
         while True:
             page = self.metadata(root, params)
@@ -176,6 +206,16 @@ class Storage:
                 if any(fnmatchcase(relative, p) for p in job["exclude"] or ()):
                     continue
                 selected = record(item, relative)
+                if selected["path"] in selected_paths:
+                    raise ValueError("GCS 列表含重复文件")
+                selected_paths.add(selected["path"])
+                if expected_by_path is not None:
+                    approved = expected_by_path.get(selected["path"])
+                    if approved is None:
+                        raise ValueError("GCS 对象清单与 plan 不一致")
+                    for field in ("size", "generation", "crc32c"):
+                        if field in approved and selected[field] != approved[field]:
+                            raise ValueError("GCS 对象版本或元数据与 plan 不一致")
                 count += 1
                 total += selected["size"]
                 _check_limits(count, total, max_files, max_bytes)
@@ -187,6 +227,8 @@ class Storage:
                 raise ValueError("GCS 列表分页标记重复")
             seen.add(token)
             params["pageToken"] = token
+        if expected_by_path is not None and selected_paths != set(expected_by_path):
+            raise ValueError("GCS 对象清单与 plan 不一致")
 
 
 def record(item, relative):
@@ -252,7 +294,7 @@ def partial_path(cache, item):
     return cache / (hashlib.sha256(identity).hexdigest() + ".part")
 
 
-def download_one(api, bucket, item, part, update):
+def download_one(api, bucket, item, part, update, progress=None):
     size = item["size"]
     offset = 0
     crc = 0xFFFFFFFF
@@ -278,6 +320,8 @@ def download_one(api, bucket, item, part, update):
                     raise ValueError("GCS 续传 Content-Range 与清单不符")
             else:
                 # A server ignoring Range has sent the full representation.
+                if progress is not None and offset:
+                    progress.add_total(offset)
                 offset, crc = 0, 0xFFFFFFFF
             n = offset
             with part.open("ab" if offset else "wb") as f:
@@ -287,6 +331,8 @@ def download_one(api, bucket, item, part, update):
                         raise ValueError(f"GCS 响应超过清单大小 {item['path']}")
                     crc = update(crc, block, len(block))
                     f.write(block)
+                    if progress is not None:
+                        progress.advance(len(block))
             if n != size:
                 raise ValueError(
                     f"GCS 传输中断 {item['path']} ({n}/{size})，重试原命令可续传"
@@ -324,15 +370,21 @@ def fetch(job, api, dest):
     )
     if needed > shutil.disk_usage(dest).free:
         raise RuntimeError(f"暂存空间不足，预计还需 {needed} 字节")
+    progress = Progress(job, needed)
     started = time.monotonic()
-    with ThreadPoolExecutor(max_workers=job["workers"]) as pool:
-        count = sum(
-            pool.map(
-                lambda i, p: download_one(api, job["bucket"], i, p, update),
-                files,
-                parts,
+    try:
+        with ThreadPoolExecutor(max_workers=job["workers"]) as pool:
+            count = sum(
+                pool.map(
+                    lambda i, p: download_one(
+                        api, job["bucket"], i, p, update, progress
+                    ),
+                    files,
+                    parts,
+                )
             )
-        )
+    finally:
+        progress.close()
     result.update(
         download_bytes=count, transfer_seconds=round(time.monotonic() - started, 6)
     )

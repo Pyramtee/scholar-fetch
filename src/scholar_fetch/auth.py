@@ -43,7 +43,7 @@ def inspect(channel: Any, config: Mapping[str, Any], **kwargs: Any) -> dict[str,
     return provider.inspect(context(channel, config, **kwargs))
 
 
-def setup(config: Mapping[str, Any]) -> dict[str, Any]:
+def setup(config: Mapping[str, Any], backend: str | None = None) -> dict[str, Any]:
     """Interactively store credentials for the configured automatic provider."""
 
     provider = get_provider(config.get("campus_provider", "manual"))
@@ -54,22 +54,28 @@ def setup(config: Mapping[str, Any]) -> dict[str, Any]:
             "status": "not_required",
             "message": "manual provider 不需要校园凭据",
         }
+    backend_info = credentials.setup_backend(config, backend)
     account = input("校园账号: ").strip()
     if not account:
         raise AuthStateError("校园账号不能为空")
     password = getpass.getpass("校园密码: ")
     if not password:
         raise AuthStateError("校园密码不能为空")
-    credentials.store_credentials(provider.name, account, password, config)
+    if backend is None:
+        credentials.store_credentials(provider.name, account, password, config)
+    else:
+        credentials.store_credentials(
+            provider.name, account, password, config, backend=backend
+        )
     return {
         "schema_version": 1,
         "provider": provider.name,
         "status": "stored",
-        "backend": credentials.credential_backend_status(config),
+        "backend": backend_info,
     }
 
 
-def logout(config: Mapping[str, Any]) -> dict[str, Any]:
+def logout(config: Mapping[str, Any], backend: str | None = None) -> dict[str, Any]:
     """Delete locally stored credentials and invoke an optional provider hook."""
 
     provider = get_provider(config.get("campus_provider", "manual"))
@@ -79,7 +85,10 @@ def logout(config: Mapping[str, Any]) -> dict[str, Any]:
             "provider": provider.name,
             "status": "not_required",
         }
-    credentials.delete_credentials(provider.name, config)
+    if backend is None:
+        credentials.delete_credentials(provider.name, config)
+    else:
+        credentials.delete_credentials(provider.name, config, backend=backend)
     hook = getattr(provider, "logout", None)
     if callable(hook):
         hook(config)

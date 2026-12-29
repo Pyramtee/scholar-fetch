@@ -49,6 +49,7 @@ where = ["src"]
 [tool.setuptools.package-data]
 scholar_fetch = [
     "profiles/*.json",
+    "profiles/*.md",
     "data/docs/*",
     "data/*.json",
     "data/*.lock",

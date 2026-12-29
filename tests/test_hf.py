@@ -43,7 +43,6 @@ def filter_repo_objects(items, allow_patterns=None, ignore_patterns=None, key=No
 hub = types.ModuleType("huggingface_hub")
 hub.__version__ = "test-hub"
 hub.HfApi = no_network
-hub.hf_hub_download = no_network
 hub.hf_hub_url = no_network
 utils = types.ModuleType("huggingface_hub.utils")
 utils.filter_repo_objects = no_network
@@ -98,10 +97,12 @@ def repo_info(*items, sha=COMMIT):
 
 
 class StreamResponse(io.BytesIO):
+    status_code = 200
+
     def raise_for_status(self):
         pass
 
-    def iter_bytes(self):
+    def iter_bytes(self, chunk_size=3):
         self.seek(0)
         while block := self.read(3):
             yield block
@@ -125,7 +126,6 @@ class TestHf(unittest.TestCase):
         self.api_factory = self.start_patch(
             patch.object(hf, "HfApi", return_value=self.api)
         )
-        self.download = self.start_patch(patch.object(hf, "hf_hub_download"))
         self.hub_url = self.start_patch(
             patch.object(
                 hf,
@@ -209,7 +209,6 @@ class TestHf(unittest.TestCase):
             timeout=30,
         )
         self.filter.assert_called_once()
-        self.download.assert_not_called()
         self.get_session.assert_not_called()
         self.disk_usage.assert_not_called()
 
@@ -281,7 +280,6 @@ class TestHf(unittest.TestCase):
     def test_revision_mismatch_is_rejected(self):
         with self.assertRaisesRegex(SystemExit, "提交号与请求不一致"):
             hf.fetch({**JOB, "revision": OTHER_COMMIT}, self.dst)
-        self.download.assert_not_called()
         self.get_session.assert_not_called()
 
     def test_regular_git_blob_is_verified(self):
@@ -308,7 +306,6 @@ class TestHf(unittest.TestCase):
                 )
             ],
         )
-        self.download.assert_not_called()
 
     def test_regular_git_blob_rejects_corruption_and_oversize(self):
         data = b"hello"
@@ -327,19 +324,11 @@ class TestHf(unittest.TestCase):
         data = b"lfs contents"
         item = lfs_item("weights.bin", data)
         self.api.repo_info.return_value = repo_info(item)
-
-        def write_file(**kwargs):
-            target = Path(kwargs["local_dir"]) / kwargs["filename"]
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
-
-        self.download.side_effect = write_file
+        calls = self.stream_session(data[:5], data[5:])
         result = hf.fetch({**JOB, "dry_run": False}, self.dst)
-        self.download.assert_called_once_with(
+        self.hub_url.assert_called_once_with(
             repo_id="org/repo",
             repo_type="model",
-            local_dir=self.dst,
-            token=False,
             filename="weights.bin",
             revision=COMMIT,
         )
@@ -354,8 +343,7 @@ class TestHf(unittest.TestCase):
                 }
             ],
         )
-        self.get_session.assert_not_called()
-        self.hub_url.assert_not_called()
+        self.assertEqual(len(calls), 1)
 
     def test_unsafe_repository_paths_are_rejected(self):
         for name in (
@@ -384,7 +372,6 @@ class TestHf(unittest.TestCase):
         )
         result = hf.fetch(JOB, self.dst)
         self.assertEqual(len(result["files"]), 2)
-        self.download.assert_not_called()
         self.get_session.assert_not_called()
         self.disk_usage.assert_not_called()
 
@@ -401,7 +388,6 @@ class TestHf(unittest.TestCase):
                     hf.fetch({**JOB, "dry_run": False, **limits}, self.dst)
         self.api.repo_info.assert_called()
         self.disk_usage.assert_not_called()
-        self.download.assert_not_called()
         self.get_session.assert_not_called()
 
         result = hf.fetch(

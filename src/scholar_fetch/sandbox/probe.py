@@ -112,6 +112,25 @@ elif mode in ("activate", "help", "version"):
             json.dumps({"targets": targets, "trust": base64.b64encode(ca).decode()}),
         )
     sys.exit(result.returncode)
+elif mode == "detect":
+    portal = json.loads(Path("/portal.json").read_text())
+    Path("/etc/hosts").write_text(
+        "127.0.0.1 localhost\n"
+        + str(portal["address"])
+        + " "
+        + str(portal["host"])
+        + "\n"
+    )
+    combined_ca = (
+        Path("/seed/ca-certificates.crt").read_bytes()
+        + b"\n"
+        + base64.b64decode(portal["trust"])
+    )
+    Path("/tmp/portal-ca.pem").write_bytes(combined_ca)
+    portal["ca_file"] = "/tmp/portal-ca.pem"
+    Path("/portal.json").write_text(json.dumps(portal))
+    py = os.environ.get("SCHOLAR_FETCH_GCS_PYTHON", "/usr/bin/python3")
+    os.execve(py, [py, "-I", "-B", "/portal_probe.py"], dict(os.environ))
 elif mode == "fetch":
     cfg = json.loads(Path("/request.json").read_text())
     targets = cfg["targets"]

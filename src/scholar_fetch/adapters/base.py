@@ -30,6 +30,7 @@ class AdapterSpec(ABC):
     endpoint_key: str | None = None
     allowed_endpoints: tuple[str, ...] = ()
     version: str | None = None
+    info_actions: tuple[str, ...] = ()
 
     @abstractmethod
     def configure_parser(self, parser: argparse.ArgumentParser) -> None:
@@ -50,6 +51,20 @@ class AdapterSpec(ABC):
     @abstractmethod
     def describe(self, job: dict[str, Any], result: dict[str, Any]) -> str:
         """Return the human-readable download label."""
+
+    def configure_info_parser(
+        self, parser: argparse.ArgumentParser, action: str | None = None
+    ) -> None:
+        """Configure an optional metadata query subcommand."""
+
+        raise ConfigError(f"{self.name} adapter 不支持信息查询")
+
+    def build_info_job(
+        self, args: argparse.Namespace, action: str | None = None
+    ) -> dict[str, Any]:
+        """Build a metadata-only job for an information query."""
+
+        raise ConfigError(f"{self.name} adapter 不支持信息查询")
 
     def module_file(self) -> Path:
         """Resolve and return the runtime module file for sandbox mounting."""

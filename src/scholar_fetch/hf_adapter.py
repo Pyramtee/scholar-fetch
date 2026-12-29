@@ -1,20 +1,40 @@
 """Runs inside the download sandbox. Only this file depends on huggingface_hub."""
 
 import hashlib
+import importlib.util
 import json
 import os
 import re
 import shutil
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-from huggingface_hub import HfApi, __version__, hf_hub_download, hf_hub_url
+from huggingface_hub import HfApi, __version__, hf_hub_url
 from huggingface_hub.utils import filter_repo_objects, get_session
 
+if TYPE_CHECKING:
+    from .sandbox.progress import Progress
+else:
+    if __package__:
+        from .sandbox.progress import Progress
+    else:  # pragma: no cover - executed as /adapter.py in the sandbox
+        _spec = importlib.util.spec_from_file_location(
+            "_scholar_fetch_progress", Path(__file__).with_name("progress.py")
+        )
+        if _spec is None or _spec.loader is None:
+            raise ImportError("无法加载沙箱进度模块")
+        _progress = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(_progress)
+        Progress = _progress.Progress
 
-def git_file(common, commit, item, dst):
+CHUNK = 1024 * 1024
+
+
+def git_file(common, commit, item, dst, progress=None):
     # Some gateways reply Content-Length: 0 to HEAD even on a nonempty Git blob.
     url = hf_hub_url(**common, filename=item.rfilename, revision=commit)
     target = dst / item.rfilename
@@ -29,11 +49,13 @@ def git_file(common, commit, item, dst):
                 timeout=int(os.environ["HF_HUB_DOWNLOAD_TIMEOUT"]),
             ) as response:
                 response.raise_for_status()
-                for block in response.iter_bytes():
+                for block in response.iter_bytes(CHUNK):
                     if f.tell() + len(block) > item.size:
                         raise ValueError(f"响应超过清单大小 {item.rfilename}")
                     blob.update(block)
                     f.write(block)
+                    if progress is not None:
+                        progress.advance(len(block))
             if f.tell() != item.size or blob.hexdigest() != item.blob_id:
                 raise ValueError(
                     f"Git 文件与仓库清单不符 {item.rfilename} ({f.tell()}/{item.size})"
@@ -42,6 +64,113 @@ def git_file(common, commit, item, dst):
             os.replace(f.name, target)
         finally:
             Path(f.name).unlink(missing_ok=True)
+    return item.size
+
+
+def lfs_partial_path(common, commit, item, dst):
+    identity = json.dumps(
+        [common, commit, item.rfilename], sort_keys=True, separators=(",", ":")
+    ).encode()
+    return (
+        Path(dst)
+        / ".cache"
+        / "hf-lfs"
+        / (hashlib.sha256(identity).hexdigest() + ".part")
+    )
+
+
+def lfs_file(common, commit, item, dst, progress=None):
+    url = hf_hub_url(**common, filename=item.rfilename, revision=commit)
+    target = Path(dst) / item.rfilename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = lfs_partial_path(common, commit, item, dst)
+    part.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
+    offset = 0
+    if part.exists():
+        if part.stat().st_size > item.size:
+            part.unlink()
+        else:
+            with part.open("rb") as existing:
+                for block in iter(lambda: existing.read(CHUNK), b""):
+                    digest.update(block)
+                    offset += len(block)
+            if offset == item.size and digest.hexdigest() == item.lfs.sha256:
+                os.replace(part, target)
+                if progress is not None:
+                    progress.resume(item.size)
+                return 0
+            if progress is not None:
+                progress.resume(offset)
+    headers = {
+        "Accept": "application/octet-stream",
+        "Accept-Encoding": "identity",
+    }
+    if offset:
+        headers["Range"] = f"bytes={offset}-"
+    downloaded = 0
+    with part.open("ab" if offset else "wb") as f:
+        with get_session().stream(
+            "GET",
+            url,
+            follow_redirects=True,
+            headers=headers,
+            timeout=int(os.environ["HF_HUB_DOWNLOAD_TIMEOUT"]),
+        ) as response:
+            response.raise_for_status()
+            status = response.status_code
+            if offset and status == 200:
+                # The server ignored Range. Restart and restore the progress
+                # total that was reduced for the discarded prefix.
+                resumed = offset
+                offset = 0
+                digest = hashlib.sha256()
+                f.seek(0)
+                f.truncate()
+                if progress is not None:
+                    progress.add_total(resumed)
+            elif offset:
+                if status != 206 or response.headers.get("Content-Range") != (
+                    f"bytes {offset}-{item.size - 1}/{item.size}"
+                ):
+                    part.unlink(missing_ok=True)
+                    raise ValueError("LFS 续传 Content-Range 与清单不符")
+            elif status != 200:
+                part.unlink(missing_ok=True)
+                raise ValueError("LFS 初始响应状态不符")
+            for block in response.iter_bytes(CHUNK):
+                if f.tell() + len(block) > item.size:
+                    part.unlink(missing_ok=True)
+                    raise ValueError(f"响应超过清单大小 {item.rfilename}")
+                digest.update(block)
+                f.write(block)
+                downloaded += len(block)
+                if progress is not None:
+                    progress.advance(len(block))
+        if f.tell() != item.size or digest.hexdigest() != item.lfs.sha256:
+            part.unlink(missing_ok=True)
+            raise ValueError(
+                f"LFS 文件与仓库清单不符 {item.rfilename} ({f.tell()}/{item.size})"
+            )
+        f.flush()
+    os.replace(part, target)
+    return downloaded
+
+
+def reusable_file(target, item):
+    """Return whether an existing file matches the pinned repository metadata."""
+    if not target.is_file() or target.stat().st_size != item.size:
+        return False
+    if item.lfs:
+        digest = hashlib.sha256()
+        expected = item.lfs.sha256
+    else:
+        digest = hashlib.sha1(f"blob {item.size}\0".encode(), usedforsecurity=False)
+        expected = item.blob_id
+    with target.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest() == expected
 
 
 def plan_repo(info, job):
@@ -118,27 +247,33 @@ def fetch(job, dst=None):
     if job["sha256"] and len(plan) != 1:
         sys.exit("--sha256 仅用于单个文件")
     if not job["dry_run"]:
-        remaining = sum(
-            item.size for item in plan if not (dst / item.rfilename).is_file()
-        )
+        pending = [
+            item for item in plan if not reusable_file(dst / item.rfilename, item)
+        ]
+        remaining = sum(item.size for item in pending)
         if remaining > shutil.disk_usage(dst).free:
             sys.exit(f"暂存空间不足，预计需 {remaining} 字节")
 
+        progress = Progress(job, remaining)
+        started = time.monotonic()
+
         def download(item):
             if item.lfs:
-                hf_hub_download(
-                    **common,
-                    local_dir=dst,
-                    token=False,
-                    filename=item.rfilename,
-                    revision=commit,
-                )
-            else:
-                git_file(common, commit, item, dst)
+                return lfs_file(common, commit, item, dst, progress)
+            return git_file(common, commit, item, dst, progress)
 
-        with ThreadPoolExecutor(max_workers=job["workers"]) as pool:
-            list(pool.map(download, plan))
-    return {
+        try:
+            with ThreadPoolExecutor(max_workers=job["workers"]) as pool:
+                download_bytes = sum(pool.map(download, pending))
+        finally:
+            progress.close()
+        transfer_seconds = (
+            round(time.monotonic() - started, 6) if download_bytes else 0.0
+        )
+    else:
+        download_bytes = 0
+        transfer_seconds = 0.0
+    result: dict[str, Any] = {
         "commit": commit,
         "hub_version": __version__,
         "files": [
@@ -154,6 +289,9 @@ def fetch(job, dst=None):
             for item in sorted(plan, key=lambda x: x.rfilename)
         ],
     }
+    if not job["dry_run"]:
+        result.update(download_bytes=download_bytes, transfer_seconds=transfer_seconds)
+    return result
 
 
 def main():

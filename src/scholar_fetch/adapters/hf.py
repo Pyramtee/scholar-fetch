@@ -19,6 +19,7 @@ class HFAdapterSpec(AdapterSpec):
             module="scholar_fetch.hf_adapter",
             default_host="huggingface.co",
             runtime="hf",
+            info_actions=("info",),
         )
 
     def configure_parser(self, parser: argparse.ArgumentParser) -> None:
@@ -61,6 +62,36 @@ class HFAdapterSpec(AdapterSpec):
 
     def validate_job(self, job: dict[str, Any]) -> None:
         output.validate_job(job)
+
+    def configure_info_parser(
+        self, parser: argparse.ArgumentParser, action: str | None = None
+    ) -> None:
+        parser.add_argument("repo", help="例如 ylecun/mnist")
+        parser.add_argument(
+            "--repo-type",
+            "--type",
+            choices=["model", "dataset", "space"],
+            default="model",
+        )
+        parser.add_argument("--revision", help="分支、标签或提交号")
+
+    def build_info_job(
+        self, args: argparse.Namespace, action: str | None = None
+    ) -> dict[str, Any]:
+        return {
+            "source": "hf",
+            "repo": args.repo,
+            "repo_type": getattr(args, "repo_type", "model"),
+            "files": [],
+            "revision": getattr(args, "revision", None),
+            "include": None,
+            "exclude": None,
+            "workers": 1,
+            "dry_run": True,
+            "sha256": None,
+            "max_files": None,
+            "max_bytes": None,
+        }
 
     def describe(self, job: dict[str, Any], result: dict[str, Any]) -> str:
         return f"{job['repo']} {result['commit']}"
