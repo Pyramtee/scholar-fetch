@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "version": "2.0.0",
+  "packages": {
+    "scholartool": {
+      "url": "https://download.scholar.edu.cn/scholartool/scholartool-linux-amd64",
+      "sha256": "fd26beaaaa417dbd19f0d241d98c4f6d42b1254d2062d418c66af962d1890d0d"
+    },
+    "libslirp0": {
+      "url": "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/pool/main/libs/libslirp/libslirp0_4.6.1-1build1_amd64.deb",
+      "sha256": "bc8d68aa30455f53bee2c858397b3d2a11c3cf168974c149ffe235c778e274e2"
+    },
+    "slirp4netns": {
+      "url": "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/pool/universe/s/slirp4netns/slirp4netns_1.0.1-2_amd64.deb",
+      "sha256": "2bcc232b44309d9aa21f84764e813059f9b12902aee81419e8d3adb7f740dc41"
+    }
+  },
+  "doh_ips": [
+    "101.42.45.144",
+    "106.75.35.94"
+  ],
+  "gateway_networks": [
+    "205.164.50.192/30"
+  ],
+  "ca_der_sha256": [
+    "251aeb7c1e68717315cd81f094e97724d7818c391b216ade14e5d548ab3d1b1a",
+    "4da1578b889da6f04cba86f90a347e8fd1569c6469fe2d64c0ef0496310b060a",
+    "d2a115f9be9aa7a6f62822c7be535b031dbe3de756612e63d5c1a19240ce6f67",
+    "71b2d00d58854ff9147d127131da432b98bd7a3dffd7f101fcfda5594c5b9986"
+  ],
+  "gcs_endpoint": "www.googleapis.com",
+  "domains": [
+    "huggingface.co",
+    "cas-bridge.xethub.hf.co",
+    "us.aws.cdn.hf.co",
+    "us.gcp.cdn.hf.co",
+    "cdn-lfs.huggingface.co",
+    "cdn-lfs.hf.co",
+    "cdn-lfs-us-1.hf.co",
+    "cdn-lfs-eu-1.hf.co"
+  ],
+  "activation": [
+    "on"
+  ],
+  "ca_file": "/etc/scholartool/private-ca.pem"
+}

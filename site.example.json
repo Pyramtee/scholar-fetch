@@ -1,0 +1,30 @@
+{
+  "_comment": "User configuration template. Null bwrap/node/chromium enable auto-detection; null hf_prefix uses the managed locked HF runtime.",
+  "active_profile": "v2",
+  "package_host": null,
+  "_package_host_placeholder": "download-host.example",
+  "bwrap": null,
+  "node": null,
+  "chromium": null,
+  "hf_prefix": null,
+  "hf_runtime": "managed",
+  "credential_store": "auto",
+  "credential_file": null,
+  "http_timeout": 60,
+  "campus_provider": "manual",
+  "campus": {
+    "_comment": "Example only. Replace portal_url with your institution's portal, or use an empty object when no portal is needed.",
+    "portal_url": "https://portal.example.edu.cn/"
+  },
+  "portal_ip": null,
+  "idp_ip": null,
+  "guide_ip": null,
+  "_legacy_ip_placeholders": {
+    "_comment": "Documentation-only TEST-NET addresses; copy a field to the top level only when a legacy integration requires it.",
+    "portal_ip": "192.0.2.10",
+    "idp_ip": "192.0.2.11",
+    "guide_ip": "192.0.2.12"
+  },
+  "_cache_dir_comment": "Defaults to the scholar-fetch subdirectory of XDG_CACHE_HOME.",
+  "_config_dir_comment": "Defaults to the scholar-fetch subdirectory of XDG_CONFIG_HOME."
+}
