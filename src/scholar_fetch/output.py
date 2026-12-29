@@ -1420,7 +1420,16 @@ def transfer(channel, job, output):
     key = {
         k: v
         for k, v in job.items()
-        if k not in ("workers", "dry_run", "sha256", "atomic")
+        if k
+        not in (
+            "workers",
+            "dry_run",
+            "sha256",
+            "atomic",
+            "quiet",
+            "verbose",
+            "progress_tty",
+        )
     }
     tag = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()[:20]
     state = private(meta / tag, True)

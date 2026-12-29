@@ -25,6 +25,8 @@ site_config = json.loads((DIR / "site.json").read_text())
 PROG = Path(site_config["bwrap"]).expanduser()
 PROBE = APP / "sandbox" / "probe.py"
 BOOTSTRAP = APP / "sandbox" / "bootstrap.py"
+PORTAL_PROBE = APP / "sandbox" / "portal_probe.py"
+PROGRESS = APP / "sandbox" / "progress.py"
 PROFILE = DIR / "profile.json"
 DEFAULT_MAX_LOG_BYTES = 16 * 1024 * 1024
 MAX_LOG_BYTES = site_config.get("max_log_bytes", DEFAULT_MAX_LOG_BYTES)
@@ -194,6 +196,11 @@ def run_logged(cmd, log_path, timeout, pass_fds, limit=None):
             if not chunk:
                 break
             tail.write(chunk)
+            try:
+                sys.stderr.buffer.write(chunk)
+                sys.stderr.buffer.flush()
+            except (OSError, ValueError):
+                pass
         remaining = None if deadline is None else max(0, deadline - time.monotonic())
         return proc.wait(timeout=remaining)
     except BaseException:
@@ -573,6 +580,15 @@ def inside():
     cmd += ["--ro-bind", str(PROBE), "/probe.py"]
     cmd += ["--ro-bind", str(BOOTSTRAP), "/hf_bootstrap.py"]
     cmd += ["--ro-bind", str(PROFILE), "/profile.json"]
+    if mode == "detect":
+        cmd += [
+            "--ro-bind",
+            str(PORTAL_PROBE),
+            "/portal_probe.py",
+            "--bind",
+            str(DIR / "portal.json"),
+            "/portal.json",
+        ]
     if mode in ("activate", "help", "version"):
         cmd += ["--ro-bind", str(DIR / "tool.bin"), "/scholartool"]
     elif mode == "fetch":
@@ -593,7 +609,30 @@ def inside():
             "--ro-bind",
             str(adapter),
             "/adapter.py",
+            "--ro-bind",
+            str(PROGRESS),
+            "/progress.py",
         ]
+        adapter_mount = request_config.get("adapter_mount_path")
+        adapter_top_level = request_config.get("adapter_top_level")
+        adapter_module = request_config.get("adapter_module")
+        if adapter_mount and adapter_top_level and adapter_module:
+            mount = Path(adapter_mount)
+            if (
+                not isinstance(adapter_top_level, str)
+                or not adapter_top_level.isidentifier()
+                or not isinstance(adapter_module, str)
+                or not adapter_module
+            ):
+                raise ValueError("invalid adapter import metadata")
+            destination = "/adapter-root/" + adapter_top_level
+            if mount.is_dir():
+                pass
+            elif mount.is_file():
+                destination += ".py"
+            else:
+                raise ValueError("adapter import root not found")
+            cmd += ["--dir", "/adapter-root", "--ro-bind", str(mount), destination]
         if runtime == "hf":
             hf_python, hf_stdlib, _hf_version, hf_site, hf_multiarch = (
                 hf_runtime_paths()
@@ -621,7 +660,7 @@ def inside():
                         str(library),
                         "/usr/lib/" + (hf_multiarch or MULTIARCH) + "/" + name,
                     ]
-    elif mode != "test":
+    elif mode not in ("test", "detect"):
         raise RuntimeError("bad mode")
     cmd += [SYSTEM_PYTHON, "-I", "-S", "/probe.py", mode, *map(str, ips)]
     for res, n in [

@@ -98,7 +98,11 @@ class ConfigTests(unittest.TestCase):
                 "active_profile": "v2",
                 "package_host": "xdg-host",
                 "campus_provider": "manual",
-                "campus": {"portal_url": "https://portal.example.edu.cn/"},
+                "credential_store": "secret-tool",
+                "campus": {
+                    "portal_url": "https://portal.example.edu.cn/",
+                    "credential_store": "secret-tool",
+                },
                 "cache_dir": str(self.base / "custom-cache"),
                 "config_dir": str(self.base / "custom-config"),
             },
@@ -109,6 +113,8 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config["package_host"], "xdg-host")
         self.assertEqual(config["cache_dir"], self.base / "custom-cache")
         self.assertEqual(config["config_dir"], self.base / "custom-config")
+        self.assertEqual(config["credential_store"], "secret-tool")
+        self.assertEqual(config["campus"]["credential_store"], "secret-tool")
         self.assertEqual(
             config["campus"]["portal_url"], "https://portal.example.edu.cn/"
         )
@@ -138,6 +144,7 @@ class ConfigTests(unittest.TestCase):
             ("campus", []),
             ("cache_dir", 123),
             ("config_dir", ""),
+            ("credential_store", "secret_tool"),
             ("node", 123),
         )
         for key, value in invalid_values:

@@ -1,0 +1,110 @@
+name: Sandbox integration
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "37 5 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    name: Linux x64 sandbox smoke
+    runs-on: [self-hosted, linux, x64]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+
+      - name: Install locked dependencies
+        run: |
+          python -m pip install --requirement requirements-dev.lock
+          python -m pip install --no-deps --no-build-isolation -e .
+
+      - name: Create isolated site configuration
+        run: |
+          ./scholar-fetch --site "$RUNNER_TEMP/scholar-fetch-site.json" config init --json
+
+      - name: Doctor core, HF, and GCS
+        run: |
+          for service in core hf gcs; do
+            ./scholar-fetch \
+              --site "$RUNNER_TEMP/scholar-fetch-site.json" \
+              --campus-provider manual \
+              doctor --service "$service" --json
+          done
+
+      - name: Hugging Face public dry-run
+        run: |
+          ./scholar-fetch \
+            --site "$RUNNER_TEMP/scholar-fetch-site.json" \
+            --campus-provider manual \
+            hf download hf-internal-testing/tiny-random-bert \
+            --revision f171d7baecaf37b5da5a3616d8833b9969753535 \
+            --include config.json \
+            --dry-run --no-login --json
+
+      - name: Google Cloud Storage public dry-run
+        run: |
+          ./scholar-fetch \
+            --site "$RUNNER_TEMP/scholar-fetch-site.json" \
+            --campus-provider manual \
+            gcs download gs://cloud-samples-data/storage/static-hosting/index.html \
+            --generation 1518555483157306 \
+            --dry-run --no-login --json
+
+      - name: Browser sandbox echo, UID, and network-namespace smoke
+        run: |
+          python - <<'PY'
+          import os
+          import tempfile
+          from pathlib import Path
+
+          from scholar_fetch.sandbox.browser_sandbox import run
+
+          command = [
+              "/bin/sh",
+              "-c",
+              'printf "sandbox-echo\\n"; '
+              'printf "uid=%s\\n" "$(id -u)"; '
+              '[ "$(readlink /proc/self/ns/net)" != "$OUTSIDE_NET_NS" ] '
+              '&& printf "netns-isolated\\n"',
+          ]
+          with tempfile.TemporaryDirectory() as directory:
+              stdout, stderr = run(
+                  command,
+                  options={},
+                  work=Path(directory),
+                  portal_ips=["192.0.2.1"],
+                  timeout=30,
+                  env={
+                      "PATH": os.environ.get("PATH", "/usr/sbin:/usr/bin:/sbin:/bin"),
+                      "HOME": os.environ.get("HOME", "/tmp"),
+                      "LANG": "C.UTF-8",
+                  },
+                  slirp4netns="slirp4netns",
+              )
+          output = stdout.decode("utf-8")
+          print(output, end="")
+          if stderr:
+              print(stderr.decode("utf-8", errors="replace"), end="")
+          expected = f"uid={os.getuid()}"
+          if (
+              "sandbox-echo" not in output
+              or expected not in output
+              or "netns-isolated" not in output
+          ):
+              raise SystemExit("browser sandbox smoke assertion failed")
+          PY

@@ -18,7 +18,7 @@ entry point 可以指向：
 
 注册表使用 `spec.name` 作为命令名，建议 entry point 名称与它保持一致。发现结果会缓存在当前进程中；测试或长期运行的程序需要重新发现时可调用 `scholar_fetch.adapters.registry.clear_cache()`。
 
-外部 adapter 不能覆盖内置的 `hf` 或 `gcs`；重复的外部名称保留第一个发现的 spec。entry point 加载失败、字段类型错误或缺少必需方法都会抛出 `ConfigError`。
+外部 adapter 不能覆盖内置的 `hf` 或 `gcs`，也不能使用 `status`、`doctor`、`auth` 等内置 CLI 命令名；重复的外部名称保留第一个发现的 spec。`name` 必须匹配 `[a-z][a-z0-9_-]*`，`module` 必须是合法 Python 模块名。entry point 加载失败、字段类型错误或缺少必需方法都会抛出 `ConfigError`。
 
 ## 实现 AdapterSpec
 
@@ -77,8 +77,8 @@ EXAMPLE_SPEC = ExampleSpec()
 字段约定：
 
 - `name`：CLI 子命令名称；建议与 entry point 名称一致。
-- `module`：沙箱内执行的运行时模块名。基类的 `module_file()` 用 `importlib.util.find_spec()` 定位模块文件，不会在宿主导入该模块，供沙箱挂载。
-- `default_host`：默认 TLS 主机名。
+- `module`：沙箱内执行的运行时模块名。基类的 `module_file()` 用 `importlib.util.find_spec()` 定位模块文件；`module_mount()` 只挂载顶层模块或包，因此 `example_source.runtime` 可以使用包内相对导入。不会挂载整个 site-packages；运行时依赖应放在同一顶层包内或使用标准库。
+- `default_host`：默认 TLS 主机名；该主机必须已包含在所选 ScholarTool profile 的域名/映射中，插件不能扩展域名边界。
 - `runtime`：`hf` 使用配置的 HF Python 环境；`python` 使用系统 Python。
 - `endpoint_key`：ScholarTool profile 中保存端点的主机名键；没有端点配置时为 `None`。
 - `allowed_endpoints`：允许的端点主机名元组；空元组表示不额外限制。
@@ -112,4 +112,4 @@ if __name__ == "__main__":
     print("RESULT " + json.dumps(result), flush=True)
 ```
 
-运行时只应访问 job 指定的公开源，不应记录 Token、Cookie、签名 URL 或其他凭据。
+运行时只应访问 job 指定的公开源，不应记录 Token、Cookie、签名 URL 或其他凭据。沙箱会为所有 Python runtime 设置 `SSL_CERT_FILE` 和 `REQUESTS_CA_BUNDLE`，指向 ScholarTool 与系统 CA 合并后的临时证书束。

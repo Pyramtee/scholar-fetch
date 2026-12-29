@@ -112,6 +112,25 @@ elif mode in ("activate", "help", "version"):
             json.dumps({"targets": targets, "trust": base64.b64encode(ca).decode()}),
         )
     sys.exit(result.returncode)
+elif mode == "detect":
+    portal = json.loads(Path("/portal.json").read_text())
+    Path("/etc/hosts").write_text(
+        "127.0.0.1 localhost\n"
+        + str(portal["address"])
+        + " "
+        + str(portal["host"])
+        + "\n"
+    )
+    combined_ca = (
+        Path("/seed/ca-certificates.crt").read_bytes()
+        + b"\n"
+        + base64.b64decode(portal["trust"])
+    )
+    Path("/tmp/portal-ca.pem").write_bytes(combined_ca)
+    portal["ca_file"] = "/tmp/portal-ca.pem"
+    Path("/portal.json").write_text(json.dumps(portal))
+    py = os.environ.get("SCHOLAR_FETCH_GCS_PYTHON", "/usr/bin/python3")
+    os.execve(py, [py, "-I", "-B", "/portal_probe.py"], dict(os.environ))
 elif mode == "fetch":
     cfg = json.loads(Path("/request.json").read_text())
     targets = cfg["targets"]
@@ -124,11 +143,18 @@ elif mode == "fetch":
         Path("/seed/ca-certificates.crt").read_bytes() + b"\n" + ca
     )
     runtime = cfg.get("adapter_runtime", "hf" if cfg["service"] == "hf" else "python")
+    adapter_env = dict(
+        os.environ,
+        SSL_CERT_FILE="/tmp/limited.crt",
+        REQUESTS_CA_BUNDLE="/tmp/limited.crt",
+        SCHOLAR_FETCH_ADAPTER_ROOT=cfg.get("adapter_root", "/adapter-root"),
+        SCHOLAR_FETCH_ADAPTER_MODULE=cfg.get("adapter_module", ""),
+    )
     if runtime != "hf":
         py = os.environ.get("SCHOLAR_FETCH_GCS_PYTHON", sys.executable)
-        os.execve(py, [py, "-I", "-B", "-S", "/adapter.py"], dict(os.environ))
+        os.execve(py, [py, "-I", "-B", "-S", "/hf_bootstrap.py"], adapter_env)
     env = dict(
-        os.environ,
+        adapter_env,
         HF_HUB_DISABLE_XET="1",
         HF_HOME="/tmp/hf-home",
         HF_HUB_DISABLE_IMPLICIT_TOKEN="1",

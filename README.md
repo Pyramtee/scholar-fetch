@@ -1,36 +1,68 @@
 # scholar-fetch
 
-基于 **ScholarTool** 的沙箱化科研数据下载器。它在一个临时的、默认拒绝网络的命名空间中激活 ScholarTool，然后下载并校验 Hugging Face 与 Google Cloud Storage 公开数据。
+[简体中文](README.zh-CN.md)
 
-**ScholarTool 是必需核心；校园认证与具体学校解耦。** 所有 ScholarTool 支持的校园网都可以通过手动认证使用，少数学校可以额外启用自动登录 provider。
+`scholar-fetch` is a sandboxed downloader for public research data. It activates **ScholarTool** inside a temporary, default-deny network namespace, then downloads and verifies public Hugging Face and Google Cloud Storage data.
 
-## 特性
+**ScholarTool is required.** Campus authentication is decoupled from individual schools: the default `manual` provider works with any campus portal, while a small number of schools can opt into an automatic login provider.
 
-- ScholarTool 网络通道 + Bubblewrap/seccomp/网络命名空间隔离。
-- 不修改宿主代理、hosts、证书库或全局 SSH 配置。
-- HF：模型、数据集、Space、多文件、目录、筛选、固定 commit、Git/LFS 校验。
-- GCS：单对象、递归前缀、generation、Range 续传、CRC32C。
-- `--dry-run`、`--json`、`--debug`。
-- 本地 SHA-256 清单与离线 `verify`。
-- 默认手动校园认证，不读取或保存校园密码。
-- 复旦自动登录作为可选 provider，其他学校可逐步加入。
+See [Supported sources](docs/SUPPORTED_SOURCES.md) for the current ScholarTool v2.0.0 domain boundary.
 
-## 安装
+## Features
 
-### 从源码安装
+- ScholarTool networking with Bubblewrap, seccomp, and network-namespace isolation.
+- No changes to host proxy settings, `hosts`, certificate stores, or global SSH configuration.
+- Hugging Face models, datasets, and Spaces; multiple files, directories, filters, commit pinning, and Git/LFS integrity checks.
+- Google Cloud Storage objects and recursive prefixes; generation pinning, Range resume, and CRC32C verification.
+- `--dry-run`, `--json`, and `--debug` diagnostics.
+- Local SHA-256 manifests and offline `verify`.
+- Reproducible, lockfile-pinned Hugging Face runtime managed by `scholar-fetch runtime`.
+- Manual campus authentication by default, with optional automatic providers.
+- Atomic publication with a recovery journal through `--atomic`.
+- Guided `quickstart`, dependency `setup`, `doctor --all`, and shell completion.
+- Live transfer progress and speed on terminals, with `--quiet`/`--verbose`.
+- Metadata queries through `hf info`, `gcs ls`, and `gcs stat`.
+- Reproducible `plan`/`apply` workflows and dependency-aware serial batches.
+- Cache accounting, safe pruning, job listing, and completed-job cleanup.
+- Credential-free campus portal detection and explicit credential-backend checks.
+- Campus-provider and download-adapter plugins through Python entry points.
+
+## Installation
+
+This project is installed from GitHub source and is **not published on PyPI**. Do not use `pip install scholar-fetch` or expect a PyPI release.
+
+The sandbox requires Linux, Bubblewrap, user namespaces, nftables, slirp4netns, seccomp, and Python 3.10 or newer. Ubuntu 22.04/24.04 and Debian 12/13 are the priority platforms.
+
+### Install with pip from a Git checkout
+
+```bash
+sudo apt install bubblewrap nftables slirp4netns libseccomp2 \
+  ca-certificates curl openssl dpkg git python3-venv python3-pip
+
+git clone https://github.com/Pyramtee/scholar-fetch.git
+cd scholar-fetch
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -e '.[hf,auth]'
+scholar-fetch --version
+```
+
+The core CLI has no third-party runtime dependencies. The `hf` extra installs `huggingface_hub` into the active environment for development or explicit use; normal HF downloads still use the managed runtime described below. The `auth` extra adds Python keyring support for automatic campus providers.
+
+### Install with pipx from the same source
 
 ```bash
 git clone https://github.com/Pyramtee/scholar-fetch.git
 cd scholar-fetch
-python3 -m pip install -e '.[dev,hf,auth]'
+pipx install --editable './.[hf,auth]'
 scholar-fetch --version
 ```
 
-运行沙箱需要 Linux、Bubblewrap、用户命名空间、nftables、slirp4netns、seccomp 和 Python 3.10+。HF 通道默认使用工具管理的可复现 runtime；也可以通过 `hf_prefix` 显式指定已有环境。
+If `scholar-fetch` is not on `PATH`, run `pipx ensurepath` and open a new shell.
 
-完整的平台和依赖说明见 [docs/INSTALL.md](docs/INSTALL.md)。
+Full platform, dependency, and configuration details are in [Installation](docs/INSTALL_EN.md).
 
-### 初始化配置
+### Initialize configuration
 
 ```bash
 scholar-fetch config init
@@ -41,11 +73,27 @@ scholar-fetch doctor --service gcs
 scholar-fetch runtime doctor
 ```
 
-默认配置不包含任何学校信息，也不依赖特定集群主机。真实配置保存在 `$XDG_CONFIG_HOME/scholar-fetch/site.json`，默认是 `~/.config/scholar-fetch/site.json`。
+The default configuration contains no school identity, account, password, or cluster-specific relay. User configuration is stored at `$XDG_CONFIG_HOME/scholar-fetch/site.json`, normally `~/.config/scholar-fetch/site.json`.
 
-## 可复现 HF Runtime
+For a guided, read-only check and shell completion:
 
-HF 默认使用带 SHA-256 锁文件的独立 runtime，不依赖宿主 conda/venv：
+```bash
+scholar-fetch quickstart
+scholar-fetch setup --dry-run --json
+scholar-fetch doctor --all --json
+mkdir -p ~/.local/share/bash-completion/completions
+scholar-fetch completion bash > ~/.local/share/bash-completion/completions/scholar-fetch
+```
+
+`quickstart` never installs packages, logs in, or downloads data. It reports the
+next command for each incomplete step. `setup --dry-run` prints dependency
+commands for you to review. `setup --apply` refuses to run `sudo`; after required
+system packages are present, it can create a missing user configuration and
+ensure the managed HF runtime.
+
+## Reproducible HF runtime
+
+HF downloads use an isolated Python runtime pinned by a SHA-256 lockfile instead of relying on the host conda or virtual environment:
 
 ```bash
 scholar-fetch runtime doctor
@@ -53,11 +101,11 @@ scholar-fetch runtime ensure
 scholar-fetch runtime repair
 ```
 
-缓存位于 `<cache_dir>/runtimes/hf/<lock-sha256>/venv`。显式设置 `hf_prefix` 时会按同一锁文件校验版本。
+The managed runtime is cached under `<cache_dir>/runtimes/hf/<lock-sha256>/venv`. If `hf_prefix` is set explicitly, the same lockfile is used to validate that environment. See [HF runtime](docs/RUNTIME.md) for the selection and repair rules.
 
-## 校园认证
+## Campus authentication
 
-### 手动认证：所有校园默认可用
+### Manual authentication: available for every campus by default
 
 ```bash
 scholar-fetch campus list
@@ -65,104 +113,132 @@ scholar-fetch campus use manual
 scholar-fetch auth login --portal-url https://your-campus.example.edu.cn
 ```
 
-工具会打开或打印校园认证页面；用户在普通浏览器中完成认证后，工具轮询下载通道。验证码、MFA、扫码等流程由用户完成，密码不会进入 scholar-fetch。
+The tool opens or prints the campus portal. Complete authentication in a normal browser; `scholar-fetch` then polls the download channel and continues when it becomes available. CAPTCHA, MFA, QR-code, and other interactive steps remain in the browser, and campus passwords never enter `scholar-fetch`.
 
-自动 provider 的凭据建议存入系统 keyring：
-
-```bash
-python3 -m pip install -e '.[auth]'
-scholar-fetch auth setup
-scholar-fetch auth logout
-```
-
-`auto` 后端优先 Python keyring，其次 `secret-tool`，不会静默回退明文文件。
-
-如果当前通道已经就绪，无需认证：
+If the channel is already ready, no login is needed:
 
 ```bash
 scholar-fetch status --json
 ```
 
-### 自动认证：可选 provider
+### Automatic authentication: optional providers
 
 ```bash
+python -m pip install -e '.[auth]'
 scholar-fetch campus use fudan
+scholar-fetch auth setup
 scholar-fetch auth login --provider fudan
+scholar-fetch auth logout
 ```
 
-自动 provider 必须显式启用，凭据不应通过命令行参数传入。新的学校可以按 [docs/PROVIDERS.md](docs/PROVIDERS.md) 添加 provider。
+Automatic providers must be explicitly selected. The `auto` credential backend prefers Python keyring and then `secret-tool`; it never silently falls back to a plaintext file. Do not pass credentials on the command line or through environment variables.
 
-## Hugging Face
+Downloads do not invoke a login provider unless `--allow-login` is supplied; `--no-login` is the default. See [Campus authentication](docs/CAMPUS_EN.md) and [Credential management](docs/CREDENTIALS.md).
+
+## Hugging Face quickstart
 
 ```bash
-# 预览文件和所需空间
-scholar-fetch hf download ylecun/mnist --type dataset \
+# Preview files and required space
+scholar-fetch hf download ylecun/mnist --repo-type dataset \
   --include 'mnist/*.parquet' --dry-run
 
-# 固定提交并校验外部 SHA-256
+# Pin a commit and verify an external SHA-256
 scholar-fetch hf download ylecun/mnist mnist/test-00000-of-00001.parquet \
   --repo-type dataset \
   --revision 77f3279092a1c1579b2250db8eafed0ad422088c \
   --sha256 d49fcf556ce25b002b302e318ce4a11098bbfe5d4499c3f35d7c72297c52374b \
   --local-dir ./data
 
-# 多文件
+# Download multiple files
 scholar-fetch hf download Qwen/Qwen2.5-0.5B-Instruct \
   config.json tokenizer_config.json --local-dir ./qwen --json
 ```
 
-省略文件和筛选条件会下载整个仓库。仓库文件不会被执行。默认目录是当前目录下的仓库短名，并保留仓库内的相对路径。
+Omitting files and filters downloads the whole repository. Repository files are never executed. By default, output goes to a directory named after the repository under the current directory, preserving paths inside the repository.
 
-## Google Cloud Storage
+## Google Cloud Storage quickstart
 
 ```bash
-# 单个对象
+# Single object
 scholar-fetch gcs download \
   gs://gcp-public-data--gnomad/intervals/exomes_high_coverage.auto.interval_list \
   --local-dir ./data
 
-# 预览目录中的匹配对象
+# Preview matching objects under a prefix
 scholar-fetch gcs download gs://gcp-public-data--gnomad/intervals/ \
   --recursive --include 'exomes_high_coverage.*' --dry-run --json
 ```
 
-支持 `gs://` 和无签名的 `storage.googleapis.com` HTTPS 地址。GCS 使用 `--generation` 固定对象版本，并自动校验 CRC32C。详细说明见 [docs/GCS.md](docs/GCS.md)。
+Both `gs://bucket/object` and unsigned `https://storage.googleapis.com/bucket/object` URLs are accepted. GCS requests use the Google JSON API at `www.googleapis.com`, support `--generation` for a single object, and automatically verify CRC32C. Directory downloads require explicit `--recursive`. See [GCS downloads](docs/GCS.md).
 
-## 校验与重试
+## Verification, retries, and atomic publication
 
 ```bash
 scholar-fetch verify ./data/.scholar-fetch/*/manifest.json
 ```
 
-- 同名同内容复用；同名不同内容保留原文件并报错。
-- 中断后重跑原命令可继续使用暂存数据。
-- 固定 commit/generation 且有完整清单时，会先复验本地文件再复用。
-- `--dry-run` 不写目标目录，但仍需要访问仓库元数据。
-- `--no-login` 是默认行为；只有 `--allow-login` 才会调用校园 provider。
-- `--atomic` 启用发布 journal；失败时只回滚本任务创建的文件。
+- Identical files are reused; a same-name file with different content is preserved and reported as a conflict.
+- Re-running the same command after interruption resumes staged data where possible.
+- Pinned commits or generations with a complete manifest are re-verified locally before reuse.
+- `--dry-run` does not write the destination, but still reads repository metadata.
+- `--atomic` enables a publication journal and rolls back only files created by the current job if publication fails. Do not delete a journal to bypass recovery.
+- Downloaded content is not executed.
 
-## 安全边界
-
-- 下载内容不执行。
-- 不继承私人 HF Token、Google 账号、代理或 SSH Agent。
-- 仅支持匿名公开 HF/GCS 数据。
-- 手动认证不接触校园密码。
-- 自动认证 provider 复用通用 `sandbox/browser_sandbox.py`，将浏览器放入独立 user/network namespace，只放行学校认证 IP，并且不得记录凭据、页面内容或签名 URL。
-- ScholarTool profile、源码和本机配置属于同一信任边界；下载数据及同通道元数据仍需按用途判断可信度。
-
-## 开发
+## Metadata, plans, batches, and local state
 
 ```bash
-python3 -m pip install -e '.[dev,hf,auth]'
-python3 -m pytest
-ruff check src tests
+# Inspect metadata without writing output
+scholar-fetch hf info ylecun/mnist --repo-type dataset --json
+scholar-fetch gcs ls gs://cloud-samples-data/storage/static-hosting/ --recursive --json
+scholar-fetch gcs stat gs://cloud-samples-data/storage/static-hosting/index.html --json
+
+# Save an approved preview, then execute the pinned plan
+scholar-fetch hf plan ylecun/mnist --repo-type dataset \
+  --include 'mnist/*.parquet' --local-dir ./data/mnist \
+  --output ./mnist-plan.json
+scholar-fetch apply ./mnist-plan.json
+
+# Validate offline, preview, or run a dependency-aware batch file
+scholar-fetch batch ./jobs.json --validate --json
+scholar-fetch batch ./jobs.json --dry-run --json
+scholar-fetch batch ./jobs.json --apply --json
+
+# Inspect and conservively clean reconstructible local state
+scholar-fetch cache info --json
+scholar-fetch cache prune --older-than-days 30 --json
+scholar-fetch jobs list --root ./data --json
+scholar-fetch jobs clean --root ./data --json
 ```
 
-离线单元测试不应访问网络。沙箱集成测试需要显式启用，并且不能在 CI 中放入校园凭据。
+Cleanup commands are dry-runs unless `--apply` is supplied. They never select
+manifests or published data files. See [Download plans and batches](docs/PLANS.md)
+and [Cache and job state](docs/STATE.md) for the file formats and safety rules.
 
-## Provider 与 Adapter 插件
+## Security boundaries
 
-内置实现之外，可通过 Python entry points 扩展：
+- Only anonymous public HF and GCS data are supported; private repositories and authenticated Google access are out of scope.
+- Private HF tokens, Google accounts, proxies, and SSH agents are not inherited by the download sandbox.
+- Manual authentication does not handle campus passwords.
+- Automatic providers use an isolated browser sandbox with a separate user/network namespace and allow only the school's authentication IP. They must not log credentials, page content, or signed URLs.
+- ScholarTool profiles, source code, plugins, and local configuration share a trust boundary. Treat downloaded files and same-channel metadata according to their intended use.
+- The sandbox does not protect against a compromised host kernel, administrator, or same-user attacker.
+
+The full model is documented in [Threat model](docs/THREAT_MODEL.md) and [Security policy](SECURITY.md).
+
+## Development and testing
+
+```bash
+python -m pip install -e '.[dev,hf,auth]'
+python -m pytest
+ruff check src tests
+mypy src/scholar_fetch
+```
+
+Offline unit tests must not access the network. Sandbox integration tests require explicit opt-in and must never use real campus credentials in CI. See [Contributing](CONTRIBUTING.md) and [Sandbox integration CI](docs/SANDBOX_CI.md) for runner requirements and the manual real-transfer checklist.
+
+## Provider and adapter plugins
+
+Built-in providers and adapters can be extended through Python entry points:
 
 ```toml
 [project.entry-points.'scholar_fetch.providers']
@@ -172,27 +248,33 @@ my_school = 'my_package.provider:MyProvider'
 my_source = 'my_package.adapter:MyAdapterSpec'
 ```
 
-分别见 [Provider 插件](docs/PROVIDER_PLUGINS.md) 和 [Adapter 插件](docs/ADAPTER_PLUGINS.md)。
+Plugins run with the privileges of the `scholar-fetch` process, so install only trusted plugins. An adapter plugin cannot bypass the ScholarTool domain boundary. See [Provider plugins](docs/PROVIDER_PLUGINS.md), [Adapter plugins](docs/ADAPTER_PLUGINS.md), and [Supported sources](docs/SUPPORTED_SOURCES.md).
 
-## 文档
+## Documentation
 
-- [安装与支持平台](docs/INSTALL.md)
-- [可复现 HF Runtime](docs/RUNTIME.md)
-- [凭据管理](docs/CREDENTIALS.md)
-- [校园认证模型](docs/CAMPUS.md)
-- [新增校园 provider](docs/PROVIDERS.md)
-- [Provider 插件](docs/PROVIDER_PLUGINS.md)
-- [Adapter 插件](docs/ADAPTER_PLUGINS.md)
-- [程序结构](DESIGN.md)
-- [威胁模型](docs/THREAT_MODEL.md)
-- [JSON 输出约定](docs/JSON.md)
-- [故障排查](docs/DEBUG.md)
-- [版本更新和回退](docs/UPGRADE.md)
-- [安全策略](SECURITY.md)
-- [贡献指南](CONTRIBUTING.md)
+- [Installation](docs/INSTALL_EN.md)
+- [Quickstart](docs/QUICKSTART_EN.md)
+- [Campus authentication](docs/CAMPUS_EN.md)
+- [Supported sources](docs/SUPPORTED_SOURCES.md)
+- [Download plans and batches](docs/PLANS.md)
+- [Cache and job state](docs/STATE.md)
+- [Releasing and artifact verification](docs/RELEASING.md)
+- [Sandbox integration CI](docs/SANDBOX_CI.md)
+- [HF runtime](docs/RUNTIME.md)
+- [Credential management](docs/CREDENTIALS.md)
+- [Adding a campus provider](docs/PROVIDERS.md)
+- [Provider plugins](docs/PROVIDER_PLUGINS.md)
+- [Adapter plugins](docs/ADAPTER_PLUGINS.md)
+- [Program design](DESIGN.md)
+- [Threat model](docs/THREAT_MODEL.md)
+- [JSON output contract](docs/JSON.md)
+- [Debugging](docs/DEBUG.md)
+- [Upgrade and rollback](docs/UPGRADE.md)
+- [Security policy](SECURITY.md)
+- [Contributing](CONTRIBUTING.md)
 
 ## License
 
-MIT，见 [LICENSE](LICENSE)。
+MIT; see [LICENSE](LICENSE).
 
-本项目独立于 ScholarTool 和各高校，不代表其官方立场。使用校园自动认证 provider 前，请遵守所在学校的网络与认证政策。
+This project is independent of ScholarTool and the universities it supports and does not represent their official position. Follow your campus network and authentication policies before enabling an automatic provider.

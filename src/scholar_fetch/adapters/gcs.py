@@ -21,6 +21,7 @@ class GCSAdapterSpec(AdapterSpec):
             runtime="python",
             endpoint_key="gcs_endpoint",
             allowed_endpoints=("www.googleapis.com", "storage.googleapis.com"),
+            info_actions=("ls", "stat"),
         )
 
     def configure_parser(self, parser: argparse.ArgumentParser) -> None:
@@ -67,6 +68,41 @@ class GCSAdapterSpec(AdapterSpec):
 
     def validate_job(self, job: dict[str, Any]) -> None:
         output.validate_job(job)
+
+    def configure_info_parser(
+        self, parser: argparse.ArgumentParser, action: str | None = None
+    ) -> None:
+        parser.add_argument(
+            "uri", help="gs://bucket/object 或 storage.googleapis.com 地址"
+        )
+        if action == "ls":
+            parser.add_argument(
+                "-r", "--recursive", action="store_true", help="列举前缀"
+            )
+            parser.add_argument("--include", action="append", help="可重复通配符")
+            parser.add_argument("--exclude", action="append", help="可重复通配符")
+        else:
+            parser.add_argument("--generation", help="固定对象版本")
+
+    def build_info_job(
+        self, args: argparse.Namespace, action: str | None = None
+    ) -> dict[str, Any]:
+        recursive = bool(getattr(args, "recursive", False)) if action == "ls" else False
+        bucket, key = gcs_adapter.parse_uri(args.uri, recursive)
+        return {
+            "source": "gcs",
+            "bucket": bucket,
+            "object": key,
+            "recursive": recursive,
+            "generation": getattr(args, "generation", None),
+            "include": getattr(args, "include", None),
+            "exclude": getattr(args, "exclude", None),
+            "workers": 1,
+            "dry_run": True,
+            "sha256": None,
+            "max_files": None,
+            "max_bytes": None,
+        }
 
     def describe(self, job: dict[str, Any], result: dict[str, Any]) -> str:
         return f"gs://{job['bucket']}/{job['object']}"

@@ -10,6 +10,7 @@ import ipaddress
 import json
 import math
 import os
+import platform
 import re
 import shutil
 import sys
@@ -148,11 +149,16 @@ def _detect_hf_prefix() -> str | None:
     return None
 
 
+def _default_profile_name() -> str:
+    machine = platform.machine().lower()
+    return "v2-arm64" if machine in ("aarch64", "arm64") else "v2"
+
+
 def _default_config() -> dict[str, Any]:
     config_home = _xdg_dir("XDG_CONFIG_HOME", ".config")
     cache_home = _xdg_dir("XDG_CACHE_HOME", ".cache")
     return {
-        "active_profile": "v2",
+        "active_profile": _default_profile_name(),
         "package_host": None,
         "bwrap": _detect_bwrap(),
         "hf_prefix": None,
@@ -199,6 +205,17 @@ def _path_value(value: Any, field: str) -> Path:
         return Path(raw).expanduser()
     except (OSError, RuntimeError, ValueError) as exc:
         raise ConfigError(f"{field} 路径无效: {exc}") from exc
+
+
+def resolve_config_path(site_path: str | os.PathLike[str] | None = None) -> Path:
+    """Resolve the explicit, environment, or XDG configuration path."""
+
+    if site_path is not None:
+        return _path_value(site_path, "site_path")
+    environment_path = os.environ.get("SCHOLAR_FETCH_SITE")
+    if environment_path and environment_path.strip():
+        return _path_value(environment_path, "SCHOLAR_FETCH_SITE")
+    return _xdg_dir("XDG_CONFIG_HOME", ".config") / "scholar-fetch/site.json"
 
 
 def _nonempty_string(value: Any, field: str) -> str:
@@ -285,10 +302,11 @@ def validate_config(config: Mapping[str, Any]) -> None:
     if config.get("credential_store", "auto") not in (
         "auto",
         "keyring",
+        "secret-tool",
         "file",
         "none",
     ):
-        raise ConfigError("credential_store 必须是 auto/keyring/file/none")
+        raise ConfigError("credential_store 必须是 auto/keyring/secret-tool/file/none")
     if config.get("credential_file") is not None:
         _path_value(config["credential_file"], "credential_file")
 
@@ -307,10 +325,13 @@ def validate_config(config: Mapping[str, Any]) -> None:
     ] not in (
         "auto",
         "keyring",
+        "secret-tool",
         "file",
         "none",
     ):
-        raise ConfigError("campus.credential_store 必须是 auto/keyring/file/none")
+        raise ConfigError(
+            "campus.credential_store 必须是 auto/keyring/secret-tool/file/none"
+        )
     if campus.get("credential_file") is not None:
         _path_value(campus["credential_file"], "campus.credential_file")
     if campus.get("portal_url") is not None:
@@ -334,25 +355,25 @@ def _normalize_config(config: Mapping[str, Any]) -> dict[str, Any]:
     return normalized
 
 
-def load_config(site_path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
-    """Load site configuration using explicit, environment, XDG, then defaults."""
+def load_config(
+    site_path: str | os.PathLike[str] | None = None, *, allow_missing: bool = False
+) -> dict[str, Any]:
+    """Load site configuration using explicit, environment, XDG, then defaults.
+
+    ``allow_missing`` is intended for setup workflows that can create a missing
+    explicit file after user confirmation.  Other commands still fail fast.
+    """
 
     explicit = site_path is not None
     environment_path = os.environ.get("SCHOLAR_FETCH_SITE")
     use_environment = not explicit and bool(
         environment_path and environment_path.strip()
     )
-
-    if explicit:
-        path = _path_value(site_path, "site_path")
-    elif use_environment:
-        path = _path_value(environment_path, "SCHOLAR_FETCH_SITE")
-    else:
-        path = _xdg_dir("XDG_CONFIG_HOME", ".config") / "scholar-fetch/site.json"
+    path = resolve_config_path(site_path)
 
     defaults = _default_config()
     use_defaults = False
-    if not explicit and not use_environment:
+    if allow_missing or (not explicit and not use_environment):
         try:
             path.stat()
         except FileNotFoundError:
@@ -494,6 +515,8 @@ def config_init(path: str | os.PathLike[str], force: bool = False) -> Path:
     template = _read_json(source, "配置模板")
     if not isinstance(template, dict):
         raise ConfigError(f"配置模板 {source} 必须是 JSON 对象")
+    if template.get("active_profile") == "v2" and _default_profile_name() == "v2-arm64":
+        template["active_profile"] = "v2-arm64"
 
     # Validate the template as it will be seen after defaults are applied, but
     # write only template fields so XDG-derived paths remain dynamic.

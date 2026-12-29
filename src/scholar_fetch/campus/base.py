@@ -28,6 +28,7 @@ class CampusProvider(ABC):
     """A campus authentication mechanism selected by configuration."""
 
     name: str
+    requires_credentials: bool = False
 
     @abstractmethod
     def status(self, ctx: ProviderContext) -> ProviderStatus:

@@ -64,6 +64,7 @@ def _load_provider(entry_point: EntryPoint) -> CampusProvider:
 
     try:
         name = getattr(provider, "name", None)
+        requires_credentials = getattr(provider, "requires_credentials", False)
         missing = [
             method
             for method in _PROVIDER_METHODS
@@ -77,6 +78,10 @@ def _load_provider(entry_point: EntryPoint) -> CampusProvider:
     if not isinstance(name, str) or not name.strip():
         raise ConfigError(
             f"校园 provider entry point {label} 的 provider.name 必须是非空字符串"
+        )
+    if not isinstance(requires_credentials, bool):
+        raise ConfigError(
+            f"校园 provider entry point {label} 的 requires_credentials 必须是布尔值"
         )
     if missing:
         raise ConfigError(

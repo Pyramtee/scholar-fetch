@@ -29,6 +29,7 @@ class ExampleProvider(CampusProvider):
 要求：
 
 - `name` 必须是非空字符串；
+- `requires_credentials` 默认为 `False`；需要 `scholar-fetch` 检查和保存凭据的 provider 应显式设为 `True`；
 - `status`、`login` 和 `inspect` 必须是可调用方法；
 - entry point 可以导出 `CampusProvider` 子类，也可以导出其实例；
 - 导出子类时，该类必须能够无参数实例化。

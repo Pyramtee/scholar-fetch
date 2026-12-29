@@ -6,6 +6,7 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import platform
 import shlex
 import shutil
 import socket
@@ -20,6 +21,19 @@ HOME = Path.home()
 NODE = socket.gethostname().split(".")[0]
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", HOME / ".cache")) / "scholar-fetch"
 LIBS = json.loads((ROOT / "profiles" / "browser-libs.json").read_text())
+
+
+def browser_libs(config: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Return browser dependencies for the selected ScholarTool profile."""
+
+    machine = platform.machine().lower()
+    filename = (
+        "browser-libs-arm64.json"
+        if machine in ("aarch64", "arm64")
+        else "browser-libs.json"
+    )
+    return json.loads((ROOT / "profiles" / filename).read_text())
+
 
 CURL = [
     shutil.which("curl", path="/usr/sbin:/usr/bin:/sbin:/bin") or "/usr/bin/curl",

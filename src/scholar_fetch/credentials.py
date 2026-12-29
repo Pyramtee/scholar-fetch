@@ -21,7 +21,8 @@ from typing import Any, Literal
 
 from .errors import ConfigError
 
-_BACKENDS = ("auto", "keyring", "file", "none")
+_BACKENDS = ("auto", "keyring", "secret-tool", "file", "none")
+_BACKEND_OVERRIDES = _BACKENDS
 _PROVIDER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _MAX_CREDENTIAL_BYTES = 16384
 _SECRET_TOOL_TIMEOUT = 15
@@ -155,19 +156,34 @@ def _secret_tool_path() -> str | None:
         return None
 
 
-def _select_backend(config: Mapping[str, Any]) -> _Selection:
+def _select_backend(
+    config: Mapping[str, Any], backend: str | None = None
+) -> _Selection:
     if not isinstance(config, Mapping):
         raise ConfigError("配置必须是 JSON 对象")
-    requested, source = _store_setting(config, "credential_store", "auto")
-    if requested not in _BACKENDS:
-        raise ConfigError("credential_store 必须是 auto/keyring/file/none")
+    if backend is None:
+        override = config.get("_credential_backend")
+        if override is not None:
+            if override not in _BACKEND_OVERRIDES:
+                raise ConfigError("backend 必须是 auto/keyring/secret-tool/file/none")
+            requested, source = override, "argument"
+        else:
+            requested, source = _store_setting(config, "credential_store", "auto")
+            if requested not in _BACKENDS:
+                raise ConfigError(
+                    "credential_store 必须是 auto/keyring/secret-tool/file/none"
+                )
+    else:
+        if backend not in _BACKEND_OVERRIDES:
+            raise ConfigError("backend 必须是 auto/keyring/secret-tool/file/none")
+        requested, source = backend, "argument"
     path, path_source = _credential_path(config)
 
     keyring_available = False
     secret_tool: str | None = None
     if requested in ("auto", "keyring"):
         keyring_available = _python_keyring() is not None
-    if requested == "auto":
+    if requested in ("auto", "secret-tool"):
         secret_tool = _secret_tool_path()
 
     if requested == "none":
@@ -186,6 +202,24 @@ def _select_backend(config: Mapping[str, Any]) -> _Selection:
             source=source,
             credential_file=path,
             credential_file_source=path_source,
+        )
+    if requested == "secret-tool":
+        if secret_tool:
+            return _Selection(
+                requested=requested,
+                selected="secret-tool",
+                source=source,
+                credential_file=path,
+                credential_file_source=path_source,
+                secret_tool_path=secret_tool,
+            )
+        return _Selection(
+            requested=requested,
+            selected=None,
+            source=source,
+            credential_file=path,
+            credential_file_source=path_source,
+            detail="secret-tool 不可用",
         )
     if requested == "keyring":
         if keyring_available:
@@ -235,17 +269,14 @@ def _select_backend(config: Mapping[str, Any]) -> _Selection:
     )
 
 
-def _require_backend(config: Mapping[str, Any]) -> _Selection:
-    selection = _select_backend(config)
-    if not selection.available:
-        raise ConfigError(selection.detail or "没有可用的凭据存储后端")
-    return selection
+_KEYRING_INSTALL = "python3 -m pip install -e '.[auth]'"
+_KEYSTORE_PACKAGES = (
+    "sudo apt-get install libsecret-tools libsecret-1-0 gnome-keyring",
+    "sudo dnf install libsecret gnome-keyring",
+)
 
 
-def credential_backend_status(config: Mapping[str, Any]) -> dict[str, Any]:
-    """Return non-secret backend diagnostics without reading any credential."""
-
-    selection = _select_backend(config)
+def _selection_status(selection: _Selection) -> dict[str, Any]:
     return {
         "backend": selection.requested,
         "selected": selection.selected,
@@ -254,6 +285,112 @@ def credential_backend_status(config: Mapping[str, Any]) -> dict[str, Any]:
         "credential_file": str(selection.credential_file),
         "credential_file_source": selection.credential_file_source,
         "detail": selection.detail,
+    }
+
+
+def _install_hints(status: Mapping[str, Any]) -> dict[str, Any]:
+    selected = status.get("selected")
+    return {
+        "keyring": {
+            "available": selected == "keyring",
+            "command": _KEYRING_INSTALL,
+        },
+        "secret-tool": {
+            "available": selected == "secret-tool",
+            "commands": list(_KEYSTORE_PACKAGES),
+        },
+    }
+
+
+def _recommendation(status: Mapping[str, Any]) -> str | None:
+    requested = status.get("backend")
+    selected = status.get("selected")
+    if status.get("available"):
+        if selected == "file":
+            return "file 会以明文保存密码；建议改用 keyring 或 secret-tool"
+        return None
+    if requested == "auto":
+        return "auto 不会回退到明文文件；请安装 keyring 或 secret-tool 后重试"
+    if requested == "keyring":
+        return f"请安装 Python keyring（{_KEYRING_INSTALL}）或显式选择 auto"
+    if requested == "secret-tool":
+        return "请安装 secret-tool，或显式选择 auto/keyring"
+    if requested == "none":
+        return "凭据存储已禁用；自动 provider 需要 keyring 或 secret-tool"
+    return "请安装 keyring 或 secret-tool 后重试"
+
+
+def _backend_error(selection: _Selection) -> str:
+    status = _selection_status(selection)
+    message = str(status.get("detail") or "没有可用的凭据存储后端")
+    recommendation = _recommendation(status)
+    if recommendation:
+        if "不会回退到明文文件" in message:
+            recommendation = recommendation.replace("auto 不会回退到明文文件；", "")
+        message = f"{message}；{recommendation}"
+    return message
+
+
+def _require_backend(
+    config: Mapping[str, Any], backend: str | None = None
+) -> _Selection:
+    selection = _select_backend(config, backend)
+    if not selection.available:
+        raise ConfigError(_backend_error(selection))
+    return selection
+
+
+def credential_backend_status(
+    config: Mapping[str, Any], backend: str | None = None
+) -> dict[str, Any]:
+    """Return non-secret backend diagnostics without reading any credential."""
+
+    return _selection_status(_select_backend(config, backend))
+
+
+def backend_install_hints(config: Mapping[str, Any]) -> dict[str, Any]:
+    """Return backend diagnostics and commands for installing secure stores."""
+
+    status = credential_backend_status(config)
+    return {
+        **status,
+        "install_hints": _install_hints(status),
+        "recommendation": _recommendation(status),
+    }
+
+
+def require_backend(
+    config: Mapping[str, Any], backend: str | None = None
+) -> dict[str, Any]:
+    """Require an available credential backend without reading credentials."""
+
+    selection = _select_backend(config, backend)
+    if not selection.available:
+        raise ConfigError(_backend_error(selection))
+    return _selection_status(selection)
+
+
+def setup_backend(
+    config: Mapping[str, Any], backend: str | None = None
+) -> dict[str, Any]:
+    """Preflight credential setup and return actionable, non-secret guidance."""
+
+    if backend is None:
+        # Use the public status hook so applications can supply their own
+        # backend diagnostics without changing setup orchestration.
+        status = credential_backend_status(config)
+        if not status.get("available"):
+            raise ConfigError(_backend_error(_select_backend(config)))
+    else:
+        selection = _select_backend(config, backend)
+        status = _selection_status(selection)
+        if not status["available"]:
+            raise ConfigError(_backend_error(selection))
+    return {
+        **status,
+        "status": "ready",
+        "install_hints": _install_hints(status),
+        "recommendation": _recommendation(status),
     }
 
 
@@ -571,9 +708,10 @@ def _execute(
     operation: Literal["load", "store", "delete"],
     config: Mapping[str, Any],
     payload: str | None = None,
+    backend: str | None = None,
 ) -> str | None:
     service = _provider_service(provider)
-    selection = _require_backend(config)
+    selection = _require_backend(config, backend)
     try:
         if selection.selected == "keyring":
             return _keyring_operation(operation, service, payload)
@@ -596,7 +734,11 @@ def _execute(
 
 
 def store_credentials(
-    provider: str, account: str, password: str, config: Mapping[str, Any]
+    provider: str,
+    account: str,
+    password: str,
+    config: Mapping[str, Any],
+    backend: str | None = None,
 ) -> None:
     """Store one credential for a provider, replacing any previous entry."""
 
@@ -606,34 +748,44 @@ def store_credentials(
         "store",
         config,
         _encode_payload(account, password),
+        backend,
     )
 
 
 def load_credentials(
-    provider: str, config: Mapping[str, Any], account: str | None = None
+    provider: str,
+    config: Mapping[str, Any],
+    account: str | None = None,
+    backend: str | None = None,
 ) -> dict[str, str]:
     """Load a credential, optionally requiring its account to match."""
 
-    raw = _execute(provider, "load", config)
+    raw = _execute(provider, "load", config, backend=backend)
     if raw is None:
         raise ConfigError(f"未保存 {provider} 的校园凭据")
     return _check_account(_decode_payload(raw), account)
 
 
 def delete_credentials(
-    provider: str, config: Mapping[str, Any], account: str | None = None
+    provider: str,
+    config: Mapping[str, Any],
+    account: str | None = None,
+    backend: str | None = None,
 ) -> None:
     """Delete a provider credential; absent entries are ignored."""
 
     if account is not None:
-        load_credentials(provider, config, account)
-    _execute(provider, "delete", config)
+        load_credentials(provider, config, account, backend=backend)
+    _execute(provider, "delete", config, backend=backend)
 
 
 __all__ = [
+    "backend_install_hints",
     "credential_backend_status",
     "delete_credentials",
     "load_credentials",
     "read_credentials_file",
+    "require_backend",
+    "setup_backend",
     "store_credentials",
 ]

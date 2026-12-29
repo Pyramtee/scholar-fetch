@@ -90,6 +90,8 @@ class SandboxConfigTests(unittest.TestCase):
         self.assertIn('cmd += ["--ro-bind", str(p), str(p)]', source)
         self.assertIn('str(PROBE), "/probe.py"', source)
         self.assertIn('str(PROFILE), "/profile.json"', source)
+        self.assertIn('"/adapter-root"', source)
+        self.assertIn("SCHOLAR_FETCH_ADAPTER_MODULE", PROBE.read_text())
 
     def test_log_tail_is_bounded_and_marked(self):
         net = self.load_net(max_log_bytes=128)

@@ -41,6 +41,37 @@ def sanitized(value: str) -> str:
     return "".join(char for char in value if char.isprintable() or char == "\n")
 
 
+class ProgressView:
+    """Render structured progress events on a terminal."""
+
+    def __init__(self, enabled: bool) -> None:
+        self.enabled = enabled
+        self.active = False
+
+    def update(self, event: dict[str, Any]) -> None:
+        if not self.enabled:
+            return
+        done = float(event.get("done") or 0)
+        total = float(event.get("total") or 0)
+        speed = float(event.get("speed") or 0)
+        eta = event.get("eta")
+        parts = []
+        if total > 0:
+            parts.append(f"{100 * min(done, total) / total:5.1f}%")
+        parts.append(f"{done / 1e6:.1f}/{total / 1e6:.1f} MB")
+        if speed > 0:
+            parts.append(f"{speed / 1e6:.1f} MB/s")
+        if eta is not None:
+            parts.append(f"ETA {float(eta):.0f}s")
+        print("\r" + "  ".join(parts), end="", file=sys.stderr, flush=True)
+        self.active = True
+
+    def close(self) -> None:
+        if self.active:
+            print(file=sys.stderr, flush=True)
+            self.active = False
+
+
 class Channel:
     def __init__(
         self,
@@ -74,6 +105,10 @@ class Channel:
             profile = {**profile, "domains": [self.host]}
         else:
             self.host = self.adapter.default_host
+            domains = list(profile.get("domains", []))
+            if self.host not in domains:
+                domains.append(self.host)
+            profile = {**profile, "domains": domains}
         self.profile = profile
         self.debug = debug
         self.selected: dict[str, Any] | None = None
@@ -106,19 +141,35 @@ class Channel:
             mode,
             *ips,
         ]
-        with sp.Popen(
+        child = sp.Popen(
             cmd,
             cwd=self.work,
             env=self.env,
             stdin=sp.DEVNULL,
+            stderr=sp.PIPE,
+            text=True,
+            bufsize=1,
             start_new_session=True,
-        ) as child:
-            try:
-                returncode = child.wait()
-            finally:
-                if child.poll() is None:
-                    child.terminate()
-                    child.wait()
+        )
+        view = ProgressView(sys.stderr.isatty() and not self.config.get("quiet", False))
+        try:
+            if child.stderr is not None:
+                for line in child.stderr:
+                    if line.startswith("PROGRESS "):
+                        try:
+                            view.update(json.loads(line[8:]))
+                        except (ValueError, TypeError):
+                            pass
+                    elif self.debug and not self.config.get("quiet", False):
+                        print(sanitized(line.rstrip("\n")), file=sys.stderr, flush=True)
+            returncode = child.wait()
+        finally:
+            view.close()
+            if child.poll() is None:
+                child.terminate()
+                child.wait()
+            if child.stderr is not None:
+                child.stderr.close()
         path = self.work / (mode + ".log")
         if not path.is_file():
             raise RuntimeError(
@@ -155,6 +206,7 @@ class Channel:
         address = self.selected["targets"][host]
         system_ca = self.config.get("ca_bundle") or "/etc/ssl/certs/ca-certificates.crt"
         context = ssl.create_default_context(cafile=system_ca)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_verify_locations(
             cadata=base64.b64decode(self.selected["trust"]).decode("ascii")
         )
@@ -202,15 +254,46 @@ class Channel:
         )
         return probe.returncode == 0 and b"Verification: OK" in probe.stderr
 
+    def detect_portal(self) -> dict[str, Any]:
+        """Probe the intercepted endpoint for a campus portal without submitting data."""
+
+        if not self.selected:
+            raise RuntimeError("通道尚未激活")
+        request = {
+            "host": self.host,
+            "address": self.selected["targets"][self.host],
+            "ca_file": self.config.get("ca_bundle")
+            or "/etc/ssl/certs/ca-certificates.crt",
+            "trust": self.selected["trust"],
+        }
+        (self.work / "portal.json").write_text(json.dumps(request))
+        log = self.run("detect", self.selected["targets"].values())
+        line = next(
+            (
+                line[7:]
+                for line in reversed(log.splitlines())
+                if line.startswith("PORTAL ")
+            ),
+            None,
+        )
+        if not line:
+            raise RuntimeError("校园门户探测未返回结果")
+        return json.loads(line)
+
     def download(self, job: dict[str, Any], stage: Path) -> dict[str, Any]:
         if not self.selected:
             raise RuntimeError("通道尚未激活")
+        adapter_mount, adapter_top_level = self.adapter.module_mount()
         request = {
             **self.selected,
             "job": job,
             "timeout": self.config["http_timeout"],
             "max_log_bytes": self.config.get("max_log_bytes", 16 * 1024 * 1024),
             "adapter_path": str(self.adapter.module_file()),
+            "adapter_mount_path": str(adapter_mount),
+            "adapter_top_level": adapter_top_level,
+            "adapter_module": self.adapter.module,
+            "adapter_root": "/adapter-root",
             "adapter_runtime": self.adapter.runtime,
         }
         if self.adapter.runtime == "hf":

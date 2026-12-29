@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "version": "2.0.0",
+  "architecture": "arm64",
+  "packages": {
+    "scholartool": {
+      "url": "https://download.scholar.edu.cn/scholartool/scholartool-linux-arm64",
+      "sha256": "8f2379228c0b9649f6c58617ecfcc431e85363b8a864e1a2bde82f2b5692836e"
+    },
+    "libslirp0": {
+      "url": "https://launchpad.net/ubuntu/+archive/primary/+files/libslirp0_4.6.1-1build1_arm64.deb",
+      "sha256": "1a641559834e44093931169b4cc14d4631c8d4440f7136e46ee0d0a387383498"
+    },
+    "slirp4netns": {
+      "url": "https://launchpad.net/ubuntu/+archive/primary/+files/slirp4netns_1.0.1-2_arm64.deb",
+      "sha256": "1ca7183291682218ce4b8538d2ff3079b4a33f3f1b1f01fede087ff21b6ccd67"
+    }
+  },
+  "doh_ips": [
+    "101.42.45.144",
+    "106.75.35.94"
+  ],
+  "gateway_networks": [
+    "205.164.50.192/30"
+  ],
+  "ca_der_sha256": [
+    "251aeb7c1e68717315cd81f094e97724d7818c391b216ade14e5d548ab3d1b1a",
+    "4da1578b889da6f04cba86f90a347e8fd1569c6469fe2d64c0ef0496310b060a",
+    "d2a115f9be9aa7a6f62822c7be535b031dbe3de756612e63d5c1a19240ce6f67",
+    "71b2d00d58854ff9147d127131da432b98bd7a3dffd7f101fcfda5594c5b9986"
+  ],
+  "gcs_endpoint": "www.googleapis.com",
+  "domains": [
+    "huggingface.co",
+    "cas-bridge.xethub.hf.co",
+    "us.aws.cdn.hf.co",
+    "us.gcp.cdn.hf.co",
+    "cdn-lfs.huggingface.co",
+    "cdn-lfs.hf.co",
+    "cdn-lfs-us-1.hf.co",
+    "cdn-lfs-eu-1.hf.co"
+  ],
+  "activation": [
+    "on"
+  ],
+  "ca_file": "/etc/scholartool/private-ca.pem"
+}
