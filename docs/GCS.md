@@ -24,7 +24,7 @@ scholar-fetch gcs download 'gs://gcp-public-data--gnomad/intervals/' \
   --max-workers 2 --local-dir ./intervals --dry-run --json
 ```
 
-确认清单后去掉 `--dry-run`。前缀须以 `/` 结尾。`--include`、`--exclude` 可重复，匹配前缀以下的相对路径，`*` 可跨目录。文件按相对路径写入，先包含后排除。列举目录需要 bucket 允许匿名 list，单个对象只需匿名 get。`--recursive` 直接作用于 bucket 根时会列举整个 bucket。多个对象各自固定版本，默认最多四个文件并发，同一文件用一个连接下载。
+确认清单后去掉 `--dry-run`。前缀须以 `/` 结尾。`--include`、`--exclude` 可重复，匹配前缀以下的相对路径，`*` 可跨目录。文件按相对路径写入，先包含后排除。列举目录需要 bucket 允许匿名 list，单个对象只需匿名 get。`--recursive` 直接作用于 bucket 根时会列举整个 bucket。多个对象各自固定版本，默认最多四个文件并发；大对象可通过 `--connections auto|1..16` 使用多连接 Range 下载，详见[多连接下载](MULTI_CONNECTION_ZH.md)。
 
 ## 重试、校验与诊断
 

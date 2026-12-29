@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - 扩大故障注入覆盖：HF/GCS 续传、计划版本固定、发布 journal 恢复、批量离线校验、沙箱插件、门户探测、缓存清理和 release verifier。
 - 默认 pytest 增加进程内 DNS/IPv4/IPv6 网络防护，并新增测试策略文档。
+- aria2 风格多连接下载：`--connections auto|1..16`、`--min-split-size`、`--range-retries`、Range 控制文件续传、单连接回退和 dry-run Range 计划。
 
 ### Fixed
 

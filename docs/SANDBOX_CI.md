@@ -47,6 +47,9 @@ complete this checklist without putting credentials in logs:
 - HF Git file: download, verify the Git blob SHA-1, rerun, and confirm reuse;
 - HF LFS file: download a large object, verify SHA-256, interrupt once, resume,
   and confirm only remaining bytes transfer;
+- multi-connection Range download: interrupt a large HF LFS or GCS object,
+  confirm the control file persists, and verify resumed ranges plus final
+  integrity;
 - GCS single object: pin a generation, download, verify CRC32C, rerun, and
   confirm reuse;
 - GCS recursive prefix: compare the preview and downloaded generations, then

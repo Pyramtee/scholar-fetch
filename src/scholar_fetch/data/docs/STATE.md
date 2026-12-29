@@ -16,6 +16,10 @@ or `output_dir`; the default is the current working directory.
 }
 ```
 
+Interrupted multi-connection downloads may also keep Range control files and
+parts under the task's `partial/.cache/ranges/` directory. Cleanup preserves
+nonempty partials and never treats these files as published data.
+
 Each output directory stores task metadata under:
 
 ```text

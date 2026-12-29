@@ -1,5 +1,6 @@
 """Exercise HF planning, pinned downloads and sandbox boundaries entirely offline."""
 
+import argparse
 import fnmatch
 import hashlib
 import importlib
@@ -54,6 +55,8 @@ with patch.dict(
 ):
     hf = importlib.import_module("scholar_fetch.hf_adapter")
 
+from scholar_fetch.adapters.hf import HF_SPEC
+
 
 COMMIT = "a" * 40
 OTHER_COMMIT = "b" * 40
@@ -65,6 +68,9 @@ JOB = {
     "include": None,
     "exclude": None,
     "workers": 2,
+    "connections": 0,
+    "min_split_size": 8 * 1024 * 1024,
+    "range_retries": 3,
     "dry_run": True,
     "sha256": None,
 }
@@ -167,6 +173,23 @@ class TestHf(unittest.TestCase):
         session.stream = stream
         self.get_session.return_value = session
         return calls
+
+    def test_build_job_range_options(self):
+        defaults = HF_SPEC.build_job(argparse.Namespace(repo="org/repo"))
+        self.assertEqual(defaults["connections"], 0)
+        self.assertEqual(defaults["min_split_size"], 8 * 1024 * 1024)
+        self.assertEqual(defaults["range_retries"], 3)
+        configured = HF_SPEC.build_job(
+            argparse.Namespace(
+                repo="org/repo",
+                connections=4,
+                min_split_size=1024,
+                range_retries=1,
+            )
+        )
+        self.assertEqual(configured["connections"], 4)
+        self.assertEqual(configured["min_split_size"], 1024)
+        self.assertEqual(configured["range_retries"], 1)
 
     def test_import_is_safe_and_guard_lives_in_main(self):
         with patch.object(hf.Path, "is_file", return_value=False):
@@ -287,7 +310,15 @@ class TestHf(unittest.TestCase):
         item = git_item("nested/file.txt", data)
         self.api.repo_info.return_value = repo_info(item)
         calls = self.stream_session(data[:2], data[2:])
-        result = hf.fetch({**JOB, "dry_run": False}, str(self.dst))
+        result = hf.fetch(
+            {
+                **JOB,
+                "connections": 4,
+                "min_split_size": 1,
+                "dry_run": False,
+            },
+            str(self.dst),
+        )
         self.assertEqual((self.dst / "nested/file.txt").read_bytes(), data)
         self.assertEqual(result["files"][0]["git_blob"], blob_id(data))
         self.hub_url.assert_called_once_with(
@@ -374,6 +405,62 @@ class TestHf(unittest.TestCase):
         self.assertEqual(len(result["files"]), 2)
         self.get_session.assert_not_called()
         self.disk_usage.assert_not_called()
+
+    def test_dry_run_includes_multi_range_plan_without_writing_cache(self):
+        data = b"x" * (2 * 1024 * 1024)
+        item = lfs_item("weights.bin", data)
+        self.api.repo_info.return_value = repo_info(
+            git_item("git.txt", b"git"), item, lfs_item("small.bin", b"small")
+        )
+
+        result = hf.fetch(
+            {
+                **JOB,
+                "connections": 2,
+                "min_split_size": 1024 * 1024,
+            },
+            self.dst,
+        )
+
+        self.assertEqual(
+            result["range_plans"],
+            [
+                {
+                    "path": "weights.bin",
+                    "total": len(data),
+                    "connections": 2,
+                    "min_split_size": 1024 * 1024,
+                    "range_count": 2,
+                    "ranges": [
+                        {"start": 0, "end": 1024 * 1024 - 1},
+                        {"start": 1024 * 1024, "end": len(data) - 1},
+                    ],
+                }
+            ],
+        )
+        for key in ("range_count", "connections_used", "resumed_bytes", "retries"):
+            self.assertNotIn(key, result)
+        self.assertFalse((self.dst / ".cache").exists())
+        self.get_session.assert_not_called()
+        self.disk_usage.assert_not_called()
+
+    def test_legacy_job_uses_default_range_options(self):
+        data = b"legacy"
+        item = lfs_item("weights.bin", data)
+        self.api.repo_info.return_value = repo_info(item)
+        legacy_job = {
+            key: value
+            for key, value in JOB.items()
+            if key not in ("connections", "min_split_size", "range_retries")
+        }
+        calls = self.stream_session(data)
+
+        result = hf.fetch({**legacy_job, "dry_run": False}, self.dst)
+
+        self.assertEqual((self.dst / item.rfilename).read_bytes(), data)
+        self.assertEqual(result["download_bytes"], len(data))
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("Range", calls[0][2]["headers"])
 
     def test_max_files_and_max_bytes_are_checked_before_download(self):
         self.api.repo_info.return_value = repo_info(

@@ -95,7 +95,7 @@ result = apply_plan(plan, channel_factory, config)
 }
 ```
 
-每个 `args` 对象包含与对应 argparse namespace 相同的字段，例如 `repo`、`files`、`revision`、`recursive`、`include`、`allow_login` 或 `atomic`。`dest` 是该任务的输出目录。
+每个 `args` 对象包含与对应 argparse namespace 相同的字段，例如 `repo`、`files`、`revision`、`recursive`、`include`、`allow_login`、`atomic`、`connections`、`min_split_size` 或 `range_retries`。`dest` 是该任务的输出目录。Range 规划和续传语义见[多连接下载](MULTI_CONNECTION_ZH.md)。
 
 ```bash
 scholar-fetch batch ./jobs.json --validate --json

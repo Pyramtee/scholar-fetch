@@ -7,7 +7,12 @@ from pathlib import Path
 from typing import Any
 
 from .. import gcs_adapter, output
-from .base import AdapterSpec
+from .base import (
+    DEFAULT_CONNECTIONS,
+    DEFAULT_MIN_SPLIT_SIZE,
+    DEFAULT_RANGE_RETRIES,
+    AdapterSpec,
+)
 
 
 class GCSAdapterSpec(AdapterSpec):
@@ -57,6 +62,9 @@ class GCSAdapterSpec(AdapterSpec):
             "include": getattr(args, "include", None),
             "exclude": getattr(args, "exclude", None),
             "workers": getattr(args, "workers", 4),
+            "connections": getattr(args, "connections", DEFAULT_CONNECTIONS),
+            "min_split_size": getattr(args, "min_split_size", DEFAULT_MIN_SPLIT_SIZE),
+            "range_retries": getattr(args, "range_retries", DEFAULT_RANGE_RETRIES),
             "dry_run": getattr(args, "dry_run", False),
             "sha256": getattr(args, "sha256", None),
             "max_files": getattr(args, "max_files", None),
@@ -98,6 +106,9 @@ class GCSAdapterSpec(AdapterSpec):
             "include": getattr(args, "include", None),
             "exclude": getattr(args, "exclude", None),
             "workers": 1,
+            "connections": DEFAULT_CONNECTIONS,
+            "min_split_size": DEFAULT_MIN_SPLIT_SIZE,
+            "range_retries": DEFAULT_RANGE_RETRIES,
             "dry_run": True,
             "sha256": None,
             "max_files": None,

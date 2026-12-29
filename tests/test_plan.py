@@ -28,6 +28,9 @@ def hf_inputs(tmp_path: Path):
         "include": None,
         "exclude": None,
         "workers": 2,
+        "connections": 4,
+        "min_split_size": 1024,
+        "range_retries": 2,
         "dry_run": True,
         "sha256": None,
         "max_files": None,
@@ -125,6 +128,9 @@ def test_gcs_plan_roundtrip_and_relative_destination(tmp_path: Path, monkeypatch
         lambda data: data.update(adapter="unknown"),
         lambda data: data.update(job=[]),
         lambda data: data["job"].update(source="gcs"),
+        lambda data: data["job"].update(connections=17),
+        lambda data: data["job"].update(min_split_size=0),
+        lambda data: data["job"].update(range_retries=11),
         lambda data: data["job"].update(files=["../escape"]),
         lambda data: data["job"].update(include=["../../escape"]),
         lambda data: data.update(preview=[]),
@@ -201,6 +207,9 @@ def test_apply_hf_pins_commit_and_calls_transfer(tmp_path: Path):
     assert called_job["revision"] == preview["commit"]
     assert called_job["dry_run"] is False
     assert called_job["atomic"] is True
+    assert called_job["connections"] == 4
+    assert called_job["min_split_size"] == 1024
+    assert called_job["range_retries"] == 2
     assert called_dest == Path(plan["dest"])
     assert plan == original
 

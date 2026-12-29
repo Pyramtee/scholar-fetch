@@ -23,6 +23,9 @@ JOB = {
     "include": None,
     "exclude": None,
     "workers": 1,
+    "connections": 0,
+    "min_split_size": 8 * 1024 * 1024,
+    "range_retries": 3,
     "dry_run": True,
     "sha256": None,
     "max_files": None,
@@ -170,20 +173,21 @@ class TestCrc32cFallback(unittest.TestCase):
             yield response
 
         api.get = get
+        legacy_job = {
+            key: value
+            for key, value in {
+                **JOB,
+                "recursive": False,
+                "object": "input/file.bin",
+                "dry_run": False,
+            }.items()
+            if key not in ("connections", "min_split_size", "range_retries")
+        }
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.object(gcs.ctypes, "CDLL", side_effect=OSError("missing")),
         ):
-            result = gcs.fetch(
-                {
-                    **JOB,
-                    "recursive": False,
-                    "object": "input/file.bin",
-                    "dry_run": False,
-                },
-                api,
-                Path(tmp),
-            )
+            result = gcs.fetch(legacy_job, api, Path(tmp))
             self.assertEqual((Path(tmp) / "file.bin").read_bytes(), SAMPLE)
         self.assertEqual(result["download_bytes"], len(SAMPLE))
 

@@ -31,6 +31,8 @@ LOCAL = {
     "quickstart-en": "QUICKSTART_EN.md",
     "quickstart-zh": "QUICKSTART_ZH.md",
     "supported-sources": "SUPPORTED_SOURCES.md",
+    "multi-connection": "MULTI_CONNECTION.md",
+    "multi-connection-zh": "MULTI_CONNECTION_ZH.md",
     "state": "STATE.md",
     "state-zh": "STATE_ZH.md",
     "plans": "PLANS.md",

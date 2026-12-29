@@ -16,11 +16,34 @@ from typing import TYPE_CHECKING, Any
 from huggingface_hub import HfApi, __version__, hf_hub_url
 from huggingface_hub.utils import filter_repo_objects, get_session
 
+if __package__:
+    from .adapters.base import (
+        DEFAULT_CONNECTIONS,
+        DEFAULT_MIN_SPLIT_SIZE,
+        DEFAULT_RANGE_RETRIES,
+    )
+else:  # pragma: no cover - legacy direct /adapter.py execution
+    DEFAULT_CONNECTIONS = 0
+    DEFAULT_MIN_SPLIT_SIZE = 8 * 1024 * 1024
+    DEFAULT_RANGE_RETRIES = 3
+
 if TYPE_CHECKING:
     from .sandbox.progress import Progress
+    from .sandbox.range_download import (
+        RangeDownloadError,
+        RangeUnsupported,
+        build_range_plan,
+        download_ranges,
+    )
 else:
     if __package__:
         from .sandbox.progress import Progress
+        from .sandbox.range_download import (
+            RangeDownloadError,
+            RangeUnsupported,
+            build_range_plan,
+            download_ranges,
+        )
     else:  # pragma: no cover - executed as /adapter.py in the sandbox
         _spec = importlib.util.spec_from_file_location(
             "_scholar_fetch_progress", Path(__file__).with_name("progress.py")
@@ -30,6 +53,20 @@ else:
         _progress = importlib.util.module_from_spec(_spec)
         _spec.loader.exec_module(_progress)
         Progress = _progress.Progress
+
+        _range_spec = importlib.util.spec_from_file_location(
+            "_scholar_fetch_range_download",
+            Path(__file__).with_name("range_download.py"),
+        )
+        if _range_spec is None or _range_spec.loader is None:
+            raise ImportError("无法加载沙箱 Range 下载模块")
+        _range_download = importlib.util.module_from_spec(_range_spec)
+        sys.modules[_range_spec.name] = _range_download
+        _range_spec.loader.exec_module(_range_download)
+        RangeDownloadError = _range_download.RangeDownloadError
+        RangeUnsupported = _range_download.RangeUnsupported
+        build_range_plan = _range_download.build_range_plan
+        download_ranges = _range_download.download_ranges
 
 CHUNK = 1024 * 1024
 
@@ -76,6 +113,28 @@ def lfs_partial_path(common, commit, item, dst):
         / ".cache"
         / "hf-lfs"
         / (hashlib.sha256(identity).hexdigest() + ".part")
+    )
+
+
+def range_control_path(common, commit, item, dst):
+    identity = json.dumps(
+        [common, commit, item.rfilename, item.size, item.lfs.sha256],
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+    return (
+        Path(dst)
+        / ".cache"
+        / "ranges"
+        / (hashlib.sha256(identity).hexdigest() + ".json")
+    )
+
+
+def plan_lfs_ranges(item, job):
+    return build_range_plan(
+        item.size,
+        connections=job.get("connections", DEFAULT_CONNECTIONS),
+        min_split_size=job.get("min_split_size", DEFAULT_MIN_SPLIT_SIZE),
     )
 
 
@@ -162,6 +221,68 @@ def lfs_file(common, commit, item, dst, progress=None):
         f.flush()
     os.replace(part, target)
     return downloaded
+
+
+def verify_lfs_target(target, item):
+    if not reusable_file(target, item):
+        target.unlink(missing_ok=True)
+        raise ValueError(f"LFS 文件与仓库清单不符 {item.rfilename}")
+    return True
+
+
+def lfs_range_file(
+    common, commit, item, dst, plan, range_retries=DEFAULT_RANGE_RETRIES, progress=None
+):
+    url = hf_hub_url(**common, filename=item.rfilename, revision=commit)
+    target = Path(dst) / item.rfilename
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    def fetch_chunks(start, end):
+        expected = end - start + 1
+        headers = {
+            "Accept": "application/octet-stream",
+            "Accept-Encoding": "identity",
+            "Range": f"bytes={start}-{end}",
+        }
+        received = 0
+        with get_session().stream(
+            "GET",
+            url,
+            follow_redirects=True,
+            headers=headers,
+            timeout=int(os.environ["HF_HUB_DOWNLOAD_TIMEOUT"]),
+        ) as response:
+            if response.status_code != 206:
+                raise RangeUnsupported(f"LFS Range 响应状态不符 {response.status_code}")
+            response.raise_for_status()
+            if response.headers.get("Content-Range") != (
+                f"bytes {start}-{end}/{item.size}"
+            ):
+                raise RangeDownloadError("LFS Range Content-Range 与清单不符")
+            for block in response.iter_bytes(CHUNK):
+                received += len(block)
+                if received > expected:
+                    raise RangeDownloadError(
+                        f"LFS Range 响应超过请求范围 {item.rfilename}"
+                    )
+                yield block
+            if received != expected:
+                raise EOFError(
+                    f"LFS Range 传输中断 {item.rfilename} ({received}/{expected})"
+                )
+
+    result = download_ranges(
+        plan,
+        fetch_chunks,
+        target,
+        control_path=range_control_path(common, commit, item, dst),
+        progress=progress,
+        retries=range_retries,
+        fallback=lambda current: lfs_file(common, commit, item, dst, current),
+        chunk_size=CHUNK,
+        verify=lambda assembled: verify_lfs_target(assembled, item),
+    )
+    return result
 
 
 def reusable_file(target, item):
@@ -251,29 +372,63 @@ def fetch(job, dst=None):
         sys.exit("HF 返回的提交号与请求不一致")
     plan = plan_repo(info, job)
     validate_limits(job, plan)
+    range_plans = {
+        item.rfilename: plan_lfs_ranges(item, job) for item in plan if item.lfs
+    }
     if job["sha256"] and len(plan) != 1:
         sys.exit("--sha256 仅用于单个文件")
+    range_result: dict[str, int] = {}
     if not job["dry_run"]:
         pending = [
             item for item in plan if not reusable_file(dst / item.rfilename, item)
         ]
         remaining = sum(item.size for item in pending)
-        if remaining > shutil.disk_usage(dst).free:
-            sys.exit(f"暂存空间不足，预计需 {remaining} 字节")
+        disk_required = sum(
+            item.size
+            * (2 if item.lfs and range_plans[item.rfilename]["range_count"] > 1 else 1)
+            for item in pending
+        )
+        if disk_required > shutil.disk_usage(dst).free:
+            sys.exit(f"暂存空间不足，预计需 {disk_required} 字节")
 
         progress = Progress(job, remaining)
         started = time.monotonic()
 
         def download(item):
             if item.lfs:
-                return lfs_file(common, commit, item, dst, progress)
-            return git_file(common, commit, item, dst, progress)
+                ranges = range_plans[item.rfilename]
+                if ranges["range_count"] > 1:
+                    metrics = lfs_range_file(
+                        common,
+                        commit,
+                        item,
+                        dst,
+                        ranges,
+                        job.get("range_retries", DEFAULT_RANGE_RETRIES),
+                        progress,
+                    )
+                    return metrics["download_bytes"], metrics
+                return lfs_file(common, commit, item, dst, progress), None
+            return git_file(common, commit, item, dst, progress), None
 
         try:
             with ThreadPoolExecutor(max_workers=job["workers"]) as pool:
-                download_bytes = sum(pool.map(download, pending))
+                outcomes = list(pool.map(download, pending))
         finally:
             progress.close()
+        download_bytes = sum(outcome[0] for outcome in outcomes)
+        range_metrics = [metrics for _, metrics in outcomes if metrics is not None]
+        if range_metrics:
+            range_result = {
+                "range_count": sum(metrics["range_count"] for metrics in range_metrics),
+                "connections_used": max(
+                    metrics["connections_used"] for metrics in range_metrics
+                ),
+                "resumed_bytes": sum(
+                    metrics["resumed_bytes"] for metrics in range_metrics
+                ),
+                "retries": sum(metrics["retries"] for metrics in range_metrics),
+            }
         transfer_seconds = (
             round(time.monotonic() - started, 6) if download_bytes else 0.0
         )
@@ -297,7 +452,19 @@ def fetch(job, dst=None):
         ],
     }
     if not job["dry_run"]:
-        result.update(download_bytes=download_bytes, transfer_seconds=transfer_seconds)
+        result.update(
+            download_bytes=download_bytes,
+            transfer_seconds=transfer_seconds,
+            **range_result,
+        )
+    else:
+        planned = [
+            {"path": item.rfilename, **range_plans[item.rfilename]}
+            for item in sorted(plan, key=lambda value: value.rfilename)
+            if item.lfs and range_plans[item.rfilename]["range_count"] > 1
+        ]
+        if planned:
+            result["range_plans"] = planned
     return result
 
 

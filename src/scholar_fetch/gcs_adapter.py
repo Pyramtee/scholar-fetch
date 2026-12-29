@@ -21,9 +21,21 @@ from urllib.parse import quote, unquote, urlencode, urlsplit
 
 if TYPE_CHECKING:
     from .sandbox.progress import Progress
+    from .sandbox.range_download import (
+        RangeDownloadError,
+        RangeUnsupported,
+        build_range_plan,
+        download_ranges,
+    )
 else:
     if __package__:
         from .sandbox.progress import Progress
+        from .sandbox.range_download import (
+            RangeDownloadError,
+            RangeUnsupported,
+            build_range_plan,
+            download_ranges,
+        )
     else:  # pragma: no cover - executed as /adapter.py in the sandbox
         _spec = importlib.util.spec_from_file_location(
             "_scholar_fetch_progress", Path(__file__).with_name("progress.py")
@@ -34,8 +46,27 @@ else:
         _spec.loader.exec_module(_progress)
         Progress = _progress.Progress
 
+        _range_spec = importlib.util.spec_from_file_location(
+            "_scholar_fetch_range_download",
+            Path(__file__).with_name("range_download.py"),
+        )
+        if _range_spec is None or _range_spec.loader is None:
+            raise ImportError("无法加载沙箱 Range 下载模块")
+        _range_download = importlib.util.module_from_spec(_range_spec)
+        sys.modules[_range_spec.name] = _range_download
+        _range_spec.loader.exec_module(_range_download)
+        RangeDownloadError = _range_download.RangeDownloadError
+        RangeUnsupported = _range_download.RangeUnsupported
+        build_range_plan = _range_download.build_range_plan
+        download_ranges = _range_download.download_ranges
+
 FIELDS = "name,size,generation,crc32c"
 CHUNK = 1024 * 1024
+# Runtime defaults mirror adapters.base without importing the adapter registry,
+# which would pull optional HF dependencies into the GCS-only sandbox.
+DEFAULT_CONNECTIONS = 0
+DEFAULT_MIN_SPLIT_SIZE = 8 * 1024 * 1024
+DEFAULT_RANGE_RETRIES = 3
 
 
 def safe_path(name):
@@ -117,15 +148,19 @@ class Storage:
         self.context = context
 
     @contextmanager
-    def get(self, path, params, offset=None):
+    def get(self, path, params, offset=None, end=None):
         url = path + "?" + urlencode(params, quote_via=quote)
         conn = http.client.HTTPSConnection(
             self.endpoint, timeout=self.timeout, context=self.context
         )
         # Request the stored bytes of objects marked Content-Encoding: gzip.
         headers = {"Accept-Encoding": "identity" if offset is None else "gzip"}
-        if offset:
-            headers["Range"] = f"bytes={offset}-"
+        if offset is not None and (offset or end is not None):
+            if end is not None and end < offset:
+                raise ValueError("GCS Range 结束位置小于起始位置")
+            headers["Range"] = (
+                f"bytes={offset}-{end}" if end is not None else f"bytes={offset}-"
+            )
         try:
             conn.request("GET", url, headers=headers)
             with conn.getresponse() as resp:
@@ -296,6 +331,64 @@ def partial_path(cache, item):
     return cache / (hashlib.sha256(identity).hexdigest() + ".part")
 
 
+def range_control_path(cache, item):
+    identity = json.dumps(
+        [item["object"], item["generation"], item["size"], item["crc32c"]],
+        separators=(",", ":"),
+    ).encode()
+    return cache / (hashlib.sha256(identity).hexdigest() + ".json")
+
+
+def plan_object_ranges(item, job):
+    return build_range_plan(
+        item["size"],
+        connections=job.get("connections", DEFAULT_CONNECTIONS),
+        min_split_size=job.get("min_split_size", DEFAULT_MIN_SPLIT_SIZE),
+    )
+
+
+def verify_assembled(part, item, update):
+    if not part.is_file() or part.stat().st_size != item["size"]:
+        part.unlink(missing_ok=True)
+        raise ValueError(f"GCS 组装文件大小不符 {item['path']}")
+    crc = 0xFFFFFFFF
+    with part.open("rb") as src:
+        for block in iter(lambda: src.read(CHUNK), b""):
+            crc = update(crc, block, len(block))
+    checksum = base64.b64encode((crc ^ 0xFFFFFFFF).to_bytes(4, "big")).decode()
+    if checksum != item["crc32c"]:
+        part.unlink(missing_ok=True)
+        raise ValueError(f"GCS CRC32C 不符 {item['path']}，已丢弃损坏的分片")
+
+
+def fetch_range_chunks(api, bucket, item, start, end):
+    size = item["size"]
+    if start < 0 or end < start or end >= size:
+        raise RangeDownloadError("GCS Range 边界与清单不符")
+    path = f"/download/storage/v1/b/{bucket}/o/" + quote(item["object"], safe="")
+    params: dict[str, Any] = {"alt": "media", "generation": item["generation"]}
+    with api.get(path, params, start, end) as resp:
+        if (
+            resp.getheader("X-Goog-Generation", item["generation"])
+            != item["generation"]
+        ):
+            raise ValueError("下载响应的 GCS generation 不符")
+        if resp.status != 206:
+            raise RangeUnsupported("GCS 不支持 Range 下载")
+        expected = f"bytes {start}-{end}/{size}"
+        if resp.getheader("Content-Range") != expected:
+            raise RangeDownloadError("GCS Range Content-Range 与清单不符")
+        remaining = end - start + 1
+        while remaining:
+            block = resp.read(min(CHUNK, remaining))
+            if not block:
+                raise EOFError(f"GCS Range 传输中断 {item['path']}，重试原命令可续传")
+            if len(block) > remaining:
+                raise RangeDownloadError("GCS Range 响应超过计划大小")
+            remaining -= len(block)
+            yield block
+
+
 def download_one(api, bucket, item, part, update, progress=None):
     size = item["size"]
     offset = 0
@@ -305,6 +398,8 @@ def download_one(api, bucket, item, part, update, progress=None):
             for block in iter(lambda: src.read(CHUNK), b""):
                 crc = update(crc, block, len(block))
                 offset += len(block)
+        if progress is not None and offset:
+            progress.resume(offset)
     if offset < size:
         path = f"/download/storage/v1/b/{bucket}/o/" + quote(item["object"], safe="")
         params: dict[str, Any] = {"alt": "media", "generation": item["generation"]}
@@ -359,36 +454,75 @@ def fetch(job, api, dest):
         raise ValueError("GCS 清单含重名或文件与目录冲突")
     if job["sha256"] and len(files) != 1:
         raise ValueError("--sha256 仅用于单个文件")
+    plans = [plan_object_ranges(item, job) for item in files]
     result: dict[str, Any] = {"files": files}
     if job["dry_run"]:
+        range_plans = [
+            {
+                "path": item["path"],
+                "size": item["size"],
+                "connections": plan["connections"],
+                "range_count": plan["range_count"],
+                "ranges": plan["ranges"],
+            }
+            for item, plan in zip(files, plans)
+            if plan["range_count"] > 1
+        ]
+        if range_plans:
+            result["range_plans"] = range_plans
         return result
     update = crc32c_function()
     cache = dest / ".cache" / "gcs"
+    range_cache = dest / ".cache" / "ranges"
     cache.mkdir(parents=True, exist_ok=True)
     parts = [partial_path(cache, i) for i in files]
     needed = sum(
-        max(0, i["size"] - (p.stat().st_size if p.exists() else 0))
-        for i, p in zip(files, parts)
+        2 * i["size"]
+        if plan["range_count"] > 1
+        else max(0, i["size"] - (p.stat().st_size if p.exists() else 0))
+        for i, p, plan in zip(files, parts, plans)
     )
     if needed > shutil.disk_usage(dest).free:
         raise RuntimeError(f"暂存空间不足，预计还需 {needed} 字节")
-    progress = Progress(job, needed)
+    progress = Progress(job, sum(item["size"] for item in files))
     started = time.monotonic()
+
+    def download_item(item, part, plan):
+        if plan["range_count"] <= 1:
+            return download_one(api, job["bucket"], item, part, update, progress), None
+
+        def fallback(current_progress):
+            return download_one(
+                api, job["bucket"], item, part, update, current_progress
+            )
+
+        metrics = download_ranges(
+            plan,
+            lambda start, end: fetch_range_chunks(api, job["bucket"], item, start, end),
+            part,
+            range_control_path(range_cache, item),
+            progress=progress,
+            retries=job.get("range_retries", DEFAULT_RANGE_RETRIES),
+            fallback=fallback,
+            verify=lambda assembled: verify_assembled(assembled, item, update),
+        )
+        return metrics["download_bytes"], metrics
+
     try:
         with ThreadPoolExecutor(max_workers=job["workers"]) as pool:
-            count = sum(
-                pool.map(
-                    lambda i, p: download_one(
-                        api, job["bucket"], i, p, update, progress
-                    ),
-                    files,
-                    parts,
-                )
-            )
+            outcomes = list(pool.map(download_item, files, parts, plans))
     finally:
         progress.close()
+    range_metrics = [metrics for _, metrics in outcomes if metrics is not None]
     result.update(
-        download_bytes=count, transfer_seconds=round(time.monotonic() - started, 6)
+        download_bytes=sum(count for count, _ in outcomes),
+        transfer_seconds=round(time.monotonic() - started, 6),
+        range_count=sum(metrics["range_count"] for metrics in range_metrics),
+        connections_used=max(
+            (metrics["connections_used"] for metrics in range_metrics), default=0
+        ),
+        resumed_bytes=sum(metrics["resumed_bytes"] for metrics in range_metrics),
+        retries=sum(metrics["retries"] for metrics in range_metrics),
     )
     for item, part in zip(files, parts):
         dst = dest / item["path"]
