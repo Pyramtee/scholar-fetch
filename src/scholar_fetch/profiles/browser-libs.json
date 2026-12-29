@@ -1,0 +1,54 @@
+{
+  "libatk1.0-0": {
+    "url": "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/pool/main/a/atk1.0/libatk1.0-0_2.36.0-3build1_amd64.deb",
+    "sha256": "598b522b64a20c9a3ea44fa816b539976c39d41bf2bccd104fed49954638f0f9"
+  },
+  "libatk-bridge2.0-0": {
+    "url": "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/pool/main/a/at-spi2-atk/libatk-bridge2.0-0_2.38.0-3_amd64.deb",
+    "sha256": "98924a5b376da9c075663ea61721fb0d91a55be3473c4643286491247f229b48"
+  },
+  "libxcomposite1": {
+    "url": "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/pool/main/libx/libxcomposite/libxcomposite1_0.4.5-1build2_amd64.deb",
+    "sha256": "1e3d7e7b53149f6fff92e1fbf4203b61301ca4e251b2949a34bf788dd999621f"
+  },
+  "libxdamage1": {
+    "url": "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/pool/main/libx/libxdamage/libxdamage1_1.1.5-2build2_amd64.deb",
+    "sha256": "a705af86334b9c219e5f50e21e5bc51bfbf8b8189ca88d4fcafff734de81a503"
+  },
+  "libxfixes3": {
+    "url": "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/pool/main/libx/libxfixes/libxfixes3_6.0.0-1_amd64.deb",
+    "sha256": "f627555440060edf19801d77d369c99547cf47123fe4e30c5bdb8b664f0b4467"
+  },
+  "libxrandr2": {
+    "url": "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/pool/main/libx/libxrandr/libxrandr2_1.5.2-1build1_amd64.deb",
+    "sha256": "5fbce1f1ec150c715fd83eeef5626363580218db09cedc8ac888b172476b0c82"
+  },
+  "libgbm1": {
+    "url": "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/pool/main/m/mesa/libgbm1_22.0.1-1ubuntu2_amd64.deb",
+    "sha256": "f15116201bc7ec40cc0b34b41571dd1e9e3520d4e08aafab084a02f8ca071160"
+  },
+  "libxkbcommon0": {
+    "url": "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/pool/main/libx/libxkbcommon/libxkbcommon0_1.4.0-1_amd64.deb",
+    "sha256": "a0470edb237d52b71ad41f755c043164abed01423585ed5ea19525b3baaf84f7"
+  },
+  "libasound2": {
+    "url": "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/pool/main/a/alsa-lib/libasound2_1.2.6.1-1ubuntu1_amd64.deb",
+    "sha256": "cb208a762817bde5b83d1d52b7b89c747e9b484c857ea114bf97bacc1b29ecae"
+  },
+  "libatspi2.0-0": {
+    "url": "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/pool/main/a/at-spi2-core/libatspi2.0-0_2.44.0-3_amd64.deb",
+    "sha256": "93b243e9d8fb3de9ba78251cf3dec2c6b66836ea7329ae4026981ce8dda62de4"
+  },
+  "libwayland-server0": {
+    "url": "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/pool/main/w/wayland/libwayland-server0_1.20.0-1_amd64.deb",
+    "sha256": "83616131541e45455a30afe67f65c817e72a20f85ccf36a1d64930d89fa313d3"
+  },
+  "libxi6": {
+    "url": "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/pool/main/libx/libxi/libxi6_1.8-1build1_amd64.deb",
+    "sha256": "47662736cca4be456fd42a5f0a9d3bed8a5cfad4ee08b809a95dde6004daf275"
+  },
+  "libxrender1": {
+    "url": "https://mirrors.tuna.tsinghua.edu.cn/ubuntu/pool/main/libx/libxrender/libxrender1_0.9.10-1build4_amd64.deb",
+    "sha256": "a68f6db4320b5963dd499b83b6cc8c7b5cd39b05e84862d5945da9244e4c96d6"
+  }
+}

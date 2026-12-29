@@ -1,0 +1,40 @@
+# Local runtime state and credentials
+.scholar-fetch/
+.cache/
+site.json
+site.local.json
+uis.json
+profiles/candidate*.json
+*.log
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+# Build and packaging output
+build/
+dist/
+*.egg-info/
+.eggs/
+wheels/
+*.whl
+
+# Virtual environments
+.venv/
+.venv-*/
+venv/
+env/
+ENV/
+
+# Editor and operating-system files
+.vscode/
+.idea/
+.DS_Store

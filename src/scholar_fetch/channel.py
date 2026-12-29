@@ -1,0 +1,276 @@
+"""ScholarTool activation and disposable download sandboxes."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import ipaddress
+import json
+import re
+import socket
+import ssl
+import subprocess as sp
+import sys
+from pathlib import Path
+from typing import Any, Mapping
+from urllib.parse import urlsplit
+
+from .adapters import get_adapter
+from .errors import AuthenticationRequired, ConfigError
+from .packages import ROOT, build_env, prepare
+
+
+def sanitized(value: str) -> str:
+    """Make untrusted subprocess output safe for terminals and logs."""
+
+    value = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", value)
+    value = re.sub(r"\x1b\][^\x07]*(?:\x07|\x1b\\)", "", value)
+
+    def redact(match: re.Match[str]) -> str:
+        parsed = urlsplit(match.group(0))
+        host = parsed.hostname or ""
+        if ":" in host:
+            host = f"[{host}]"
+        return f"{parsed.scheme}://{host}/…"
+
+    value = re.sub(
+        r"(?i)https?://(?:\[[0-9a-f:]+\]|[a-z0-9.-]+)(?::\d+)?\S*",
+        redact,
+        value,
+    )
+    return "".join(char for char in value if char.isprintable() or char == "\n")
+
+
+class Channel:
+    def __init__(
+        self,
+        work: Path,
+        profile: dict[str, Any],
+        config: Mapping[str, Any],
+        debug: bool = False,
+        service: str = "hf",
+    ) -> None:
+        self.work = Path(work)
+        self.adapter = get_adapter(service)
+        self.service = self.adapter.name
+        self.config = dict(config)
+        if not self.config.get("bwrap"):
+            raise ConfigError(
+                "未找到 Bubblewrap，请安装 bwrap 或在 site.json 中配置路径"
+            )
+        if self.adapter.runtime == "hf" and not self.config.get("hf_prefix"):
+            from .runtime import ensure_hf_runtime
+
+            self.config["hf_prefix"] = str(ensure_hf_runtime(self.config))
+        self.env = build_env(config)
+        if self.adapter.endpoint_key:
+            host = profile.get(self.adapter.endpoint_key)
+            if (
+                self.adapter.allowed_endpoints
+                and host not in self.adapter.allowed_endpoints
+            ):
+                raise ValueError(f"版本配置缺少受支持的 {self.adapter.endpoint_key}")
+            self.host = str(host or self.adapter.default_host)
+            profile = {**profile, "domains": [self.host]}
+        else:
+            self.host = self.adapter.default_host
+        self.profile = profile
+        self.debug = debug
+        self.selected: dict[str, Any] | None = None
+        (self.work / "profile.json").write_text(json.dumps(profile))
+        (self.work / "site.json").write_text(json.dumps(self.config, default=str))
+        self.trace("准备 ScholarTool profile " + str(profile["version"]))
+        prepare(profile["packages"], self.work, config=self.config)
+
+    def trace(self, message: str) -> None:
+        if self.debug:
+            print(message, file=sys.stderr, flush=True)
+
+    def _read_log(self, path: Path) -> str:
+        limit = int(self.config.get("max_log_bytes", 16 * 1024 * 1024))
+        size = path.stat().st_size
+        with path.open("rb") as stream:
+            if size > limit:
+                stream.seek(-limit, 2)
+                data = stream.read()
+                return "[日志已截断]\n" + data.decode(errors="replace")
+            return stream.read().decode(errors="replace")
+
+    def run(self, mode: str, ips: list[str] | None = None) -> str:
+        ips = sorted(set(ips or self.profile["doh_ips"]))
+        self.trace(f"[{mode}] tcp/443 {', '.join(ips)}")
+        cmd = [
+            sys.executable,
+            "-I",
+            str(ROOT / "sandbox" / "net.py"),
+            mode,
+            *ips,
+        ]
+        with sp.Popen(
+            cmd,
+            cwd=self.work,
+            env=self.env,
+            stdin=sp.DEVNULL,
+            start_new_session=True,
+        ) as child:
+            try:
+                returncode = child.wait()
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+                    child.wait()
+        path = self.work / (mode + ".log")
+        if not path.is_file():
+            raise RuntimeError(
+                f"{mode} 沙箱启动失败 ({returncode})，运行 doctor 检查用户命名空间和 slirp4netns"
+            )
+        log = self._read_log(path)
+        if returncode:
+            tail = "\n".join(
+                line for line in log.splitlines() if not line.startswith("CONFIG ")
+            )
+            raise RuntimeError(
+                f"{mode} 失败 ({returncode})\n"
+                + sanitized(tail)[-(4000 if self.debug else 650) :]
+            )
+        return log
+
+    def activate(self) -> dict[str, str]:
+        log = self.run("activate")
+        lines = [line[7:] for line in log.splitlines() if line.startswith("CONFIG ")]
+        if len(lines) != 1:
+            raise RuntimeError(
+                "未获得配置，检查 tool help 和配置中的 activation、ca_file"
+            )
+        self.selected = validate(json.loads(lines[0]), self.profile, self.host)
+        self.trace(f"域名映射 {self.selected['targets']}")
+        return self.selected["targets"]
+
+    def status(self) -> str:
+        """Return ready, or raise AuthenticationRequired for a TLS interception."""
+
+        if not self.selected:
+            raise RuntimeError("通道尚未激活")
+        host = self.host
+        address = self.selected["targets"][host]
+        system_ca = self.config.get("ca_bundle") or "/etc/ssl/certs/ca-certificates.crt"
+        context = ssl.create_default_context(cafile=system_ca)
+        context.load_verify_locations(
+            cadata=base64.b64decode(self.selected["trust"]).decode("ascii")
+        )
+        try:
+            with (
+                socket.create_connection((address, 443), timeout=10) as connection,
+                context.wrap_socket(connection, server_hostname=host) as tls,
+            ):
+                self.trace(f"{host} {address} {tls.version()}")
+                return "ready"
+        except ssl.SSLCertVerificationError as exc:
+            raise AuthenticationRequired(
+                f"TLS 校验未通过，可能需要校园认证 ({exc.verify_message})"
+            ) from exc
+
+    def check_auth_endpoint(self, hostname: str) -> bool:
+        """Verify that the intercepted endpoint is the expected campus identity page."""
+
+        if not self.selected:
+            raise RuntimeError("通道尚未激活")
+        address = self.selected["targets"][self.host]
+        system_ca = self.config.get("ca_bundle") or "/etc/ssl/certs/ca-certificates.crt"
+        probe = sp.run(
+            [
+                "/usr/bin/openssl",
+                "s_client",
+                "-brief",
+                "-connect",
+                f"{address}:443",
+                "-servername",
+                self.host,
+                "-verify_hostname",
+                hostname,
+                "-verify_return_error",
+                "-CAfile",
+                system_ca,
+                "-no_CApath",
+                "-no_CAstore",
+            ],
+            env=self.env,
+            stdin=sp.DEVNULL,
+            capture_output=True,
+            check=False,
+            timeout=12,
+        )
+        return probe.returncode == 0 and b"Verification: OK" in probe.stderr
+
+    def download(self, job: dict[str, Any], stage: Path) -> dict[str, Any]:
+        if not self.selected:
+            raise RuntimeError("通道尚未激活")
+        request = {
+            **self.selected,
+            "job": job,
+            "timeout": self.config["http_timeout"],
+            "max_log_bytes": self.config.get("max_log_bytes", 16 * 1024 * 1024),
+            "adapter_path": str(self.adapter.module_file()),
+            "adapter_runtime": self.adapter.runtime,
+        }
+        if self.adapter.runtime == "hf":
+            prefix = self.config.get("hf_prefix")
+            if not prefix:
+                raise RuntimeError(
+                    "HF 通道需要可用的 Python 环境，请运行 doctor --service hf"
+                )
+            request["python"] = (
+                (Path(prefix).expanduser() / "bin/python3").resolve().name
+            )
+        request["service"] = self.service
+        (self.work / "selected.json").write_text(json.dumps(request))
+        (self.work / "output.path").write_text(str(stage))
+        log = self.run("fetch", self.selected["targets"].values())
+        line = next(
+            (
+                line[7:]
+                for line in reversed(log.splitlines())
+                if line.startswith("RESULT ")
+            ),
+            None,
+        )
+        if not line:
+            raise RuntimeError(f"下载未返回结果，请检查 {self.service}_adapter.py")
+        return json.loads(line)
+
+
+def validate(
+    conf: dict[str, Any], profile: dict[str, Any], required_host: str = "huggingface.co"
+) -> dict[str, Any]:
+    domains = profile["domains"]
+    targets = {
+        host: conf["targets"][host] for host in domains if host in conf["targets"]
+    }
+    if required_host not in targets:
+        raise ValueError(f"缺少 {required_host}，检查 ScholarTool 支持列表和映射格式")
+    networks = [
+        ipaddress.IPv4Network(network) for network in profile["gateway_networks"]
+    ]
+    for host, address in targets.items():
+        ip = ipaddress.IPv4Address(address)
+        if (
+            not ip.is_global
+            or ip.is_multicast
+            or not any(ip in net for net in networks)
+        ):
+            raise ValueError(
+                f"{host} 地址变化 {ip}，请核对 profile，参见 docs/UPGRADE.md"
+            )
+    ca = base64.b64decode(conf["trust"], validate=True)
+    blocks = re.findall(
+        rb"-----BEGIN CERTIFICATE-----\s+([a-zA-Z0-9+=/\s]+?)-----END CERTIFICATE-----",
+        ca,
+    )
+    certs = [
+        base64.b64decode(re.sub(rb"\s+", b"", block), validate=True) for block in blocks
+    ]
+    pins = sorted(hashlib.sha256(cert).hexdigest() for cert in certs)
+    if not pins or pins != sorted(profile["ca_der_sha256"]):
+        raise ValueError(f"证书指纹变化 {pins}，请核对来源，参见 docs/UPGRADE.md")
+    pem = "".join(ssl.DER_cert_to_PEM_cert(cert) for cert in certs)
+    return {"targets": targets, "trust": base64.b64encode(pem.encode()).decode()}

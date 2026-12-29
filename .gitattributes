@@ -1,0 +1,14 @@
+# Keep source files consistent across platforms.
+* text=auto eol=lf
+
+*.py text eol=lf
+*.toml text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.mjs text eol=lf
+
+# Git tracks executable mode in the index (100755), not in an attribute.
+# Preserve the executable bit when committing this launcher.
+scholar-fetch text eol=lf

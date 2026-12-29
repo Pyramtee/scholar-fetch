@@ -1,0 +1,28 @@
+name: Feature request
+description: Suggest a new capability or campus provider
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to accomplish?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the CLI, configuration, or provider behavior you would like.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: What workarounds or existing tools have you considered?
+  - type: textarea
+    id: campus
+    attributes:
+      label: Campus details
+      description: If this is a provider request, describe the authentication flow without sharing credentials or private endpoints.
